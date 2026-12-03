@@ -1,4 +1,3 @@
-
 import { supabase } from "../connection.js";
 import { getUserLocation } from "../location.js";
 
@@ -23,7 +22,11 @@ let otpCancelled = false;
 let verifiedSession = null;
 let otpCooldownInterval = null;
 let otpCooldownUntil = 0;
+
+// Location is resolved in the background AFTER the OTP is sent.
 let loginLocation = null;
+let locationAttemptId = 0;
+let locationPromise = null;
 
 function clearLoginCredentials() {
     if (passwordInput) passwordInput.value = "";
@@ -430,6 +433,57 @@ async function invokeOtpFunction(body) {
     return data;
 }
 
+/*
+ * Background location capture.
+ *
+ * Runs AFTER the OTP request has succeeded. It is never awaited by the
+ * login/OTP flow, never sends an OTP, and never throws. Any failure
+ * (permission denied, unavailable, geocoding error, update error) is
+ * only logged with console.warn.
+ */
+function captureLocationInBackground(challengeId) {
+    const attemptId = ++locationAttemptId;
+
+    locationPromise = (async () => {
+        try {
+            const locationData = await getUserLocation();
+            const address = locationData?.address || null;
+
+            // Ignore results from an older login attempt.
+            if (attemptId !== locationAttemptId) return;
+
+            if (!address) return;
+
+            loginLocation = address;
+
+            console.log("Login location:", loginLocation);
+
+            await invokeOtpFunction({
+                action: "update_location",
+                challengeId
+            });
+        } catch (locationError) {
+            console.warn(
+                "Unable to obtain or save login location:",
+                locationError?.message || locationError
+            );
+        }
+    })();
+
+    return locationPromise;
+}
+
+// Gives the background location update a short chance to finish
+// before the page redirects, without ever blocking login for long.
+async function waitBrieflyForLocation(maxMs = 1500) {
+    if (!locationPromise) return;
+
+    await Promise.race([
+        locationPromise.catch(() => {}),
+        new Promise(resolve => setTimeout(resolve, maxMs))
+    ]);
+}
+
 form.addEventListener("submit", async event => {
     event.preventDefault();
     message.hidden = true;
@@ -449,22 +503,13 @@ form.addEventListener("submit", async event => {
         const password = passwordInput.value;
 
         verifiedSession = null;
+
+        // Invalidate any location work from a previous attempt.
+        locationAttemptId++;
+        locationPromise = null;
         loginLocation = null;
 
-        // Location is optional. Login continues if permission is denied.
-        try {
-            const locationData = await getUserLocation();
-
-            loginLocation = locationData.address || null;
-
-            console.log("Login location:", loginLocation);
-        } catch (locationError) {
-            console.warn(
-                "Unable to obtain login location:",
-                locationError.message
-            );
-        }
-
+        // No location wait here: password check and OTP sending start immediately.
         const requestData = await invokeOtpFunction({
             action: "request",
             email,
@@ -485,6 +530,9 @@ form.addEventListener("submit", async event => {
 
         openOtpModal(email);
         button.textContent = "Waiting for verification...";
+
+        // Fire and forget: does not delay or interrupt OTP verification.
+        captureLocationInBackground(challengeId);
 
         const otp = await new Promise(resolve => {
             let settled = false;
@@ -616,6 +664,9 @@ form.addEventListener("submit", async event => {
         const destination = await getApprovedDestination(
             sessionData.user.id
         );
+
+        // Let a pending location update finish (max 1.5s) before leaving the page.
+        await waitBrieflyForLocation();
 
         window.location.replace(destination);
 
