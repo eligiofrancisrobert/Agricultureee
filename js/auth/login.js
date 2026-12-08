@@ -20,13 +20,70 @@ const otpClose = document.getElementById("otpClose");
 let otpSubmitting = false;
 let otpCancelled = false;
 let verifiedSession = null;
+
 let otpCooldownInterval = null;
 let otpCooldownUntil = 0;
+
+let resendCooldownInterval = null;
+let resendCooldownUntil = 0;
+let resendSubmitting = false;
+let currentChallengeId = null;
 
 // Location is resolved in the background AFTER the OTP is sent.
 let loginLocation = null;
 let locationAttemptId = 0;
 let locationPromise = null;
+
+/* =========================================================
+   RESEND OTP UI
+   ========================================================= */
+
+const resendContainer = document.createElement("div");
+resendContainer.id = "otpResendContainer";
+resendContainer.style.cssText = `
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    margin-top: 14px;
+    width: 100%;
+`;
+
+const resendButton = document.createElement("button");
+resendButton.type = "button";
+resendButton.id = "otpResendButton";
+resendButton.textContent = "Resend OTP";
+resendButton.disabled = true;
+resendButton.hidden = true;
+resendButton.style.cssText = `
+    border: none;
+    background: transparent;
+    color: var(--primary-color, #C65D3A);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+    padding: 8px 12px;
+`;
+
+const resendCountdown = document.createElement("p");
+resendCountdown.id = "otpResendCountdown";
+resendCountdown.textContent = "";
+resendCountdown.hidden = true;
+resendCountdown.style.cssText = `
+    margin: 0;
+    font-size: 13px;
+    text-align: center;
+    opacity: 0.75;
+`;
+
+resendContainer.appendChild(resendCountdown);
+resendContainer.appendChild(resendButton);
+
+otpForm.appendChild(resendContainer);
+
+/* =========================================================
+   LOGIN FORM HELPERS
+   ========================================================= */
 
 function clearLoginCredentials() {
     if (passwordInput) passwordInput.value = "";
@@ -44,6 +101,10 @@ function showMessage(text, isError = false) {
     message.textContent = text;
     message.classList.toggle("error", isError);
 }
+
+/* =========================================================
+   OTP VERIFY COOLDOWN
+   ========================================================= */
 
 function updateVerifyButton() {
     if (otpSubmitting) {
@@ -123,20 +184,105 @@ function startOtpCooldown(cooldownUntil, retryAfter = 60) {
     }
 }
 
+/* =========================================================
+   OTP RESEND COOLDOWN
+   ========================================================= */
+
+function stopResendCooldown() {
+    if (resendCooldownInterval !== null) {
+        clearInterval(resendCooldownInterval);
+        resendCooldownInterval = null;
+    }
+
+    resendCooldownUntil = 0;
+
+    resendCountdown.hidden = true;
+    resendCountdown.textContent = "";
+
+    resendButton.hidden = true;
+    resendButton.disabled = true;
+}
+
+function updateResendCooldown() {
+    const remaining = Math.max(
+        0,
+        Math.ceil((resendCooldownUntil - Date.now()) / 1000)
+    );
+
+    if (remaining <= 0) {
+        if (resendCooldownInterval !== null) {
+            clearInterval(resendCooldownInterval);
+            resendCooldownInterval = null;
+        }
+
+        resendCountdown.hidden = true;
+        resendCountdown.textContent = "";
+
+        resendButton.hidden = false;
+        resendButton.disabled = resendSubmitting;
+
+        return;
+    }
+
+    resendButton.hidden = true;
+    resendButton.disabled = true;
+
+    resendCountdown.hidden = false;
+    resendCountdown.textContent =
+        `You can request a new code in ${remaining} seconds.`;
+}
+
+function startResendCooldown(
+    cooldownUntil = null,
+    retryAfter = 60
+) {
+    if (resendCooldownInterval !== null) {
+        clearInterval(resendCooldownInterval);
+        resendCooldownInterval = null;
+    }
+
+    const serverDeadline = cooldownUntil
+        ? new Date(cooldownUntil).getTime()
+        : NaN;
+
+    resendCooldownUntil = Number.isFinite(serverDeadline)
+        ? serverDeadline
+        : Date.now() + Number(retryAfter) * 1000;
+
+    updateResendCooldown();
+
+    if (resendCooldownUntil > Date.now()) {
+        resendCooldownInterval = setInterval(
+            updateResendCooldown,
+            250
+        );
+    }
+}
+
+/* =========================================================
+   OTP MODAL
+   ========================================================= */
+
 function openOtpModal(email) {
     stopOtpCooldown();
+    stopResendCooldown();
 
     otpSubmitting = false;
+    resendSubmitting = false;
     otpCancelled = false;
     verifiedSession = null;
 
     otpEmail.textContent = email;
     otpError.hidden = true;
     otpError.textContent = "";
+
     otpForm.reset();
 
     otpVerifyButton.disabled = false;
     otpVerifyButton.textContent = "Verify code";
+
+    resendButton.disabled = true;
+    resendButton.hidden = true;
 
     otpModal.hidden = false;
 
@@ -144,10 +290,13 @@ function openOtpModal(email) {
 }
 
 function closeOtpModal() {
-    if (otpSubmitting) return;
+    if (otpSubmitting || resendSubmitting) return;
 
     otpCancelled = true;
+
     stopOtpCooldown();
+    stopResendCooldown();
+
     otpModal.hidden = true;
 }
 
@@ -158,6 +307,8 @@ function getOtpValue() {
 function setOtpError(text) {
     otpError.textContent = text;
     otpError.hidden = false;
+    otpError.classList.add("error");
+    otpError.style.color = "";
 }
 
 function clearOtpInputs() {
@@ -165,6 +316,10 @@ function clearOtpInputs() {
         input.value = "";
     });
 }
+
+/* =========================================================
+   OTP INPUT HANDLERS
+   ========================================================= */
 
 otpDigits.forEach((input, index) => {
     input.addEventListener("input", () => {
@@ -222,6 +377,10 @@ otpClose.addEventListener("click", closeOtpModal);
 otpModal.addEventListener("click", event => {
     if (event.target === otpModal) closeOtpModal();
 });
+
+/* =========================================================
+   ACCOUNT DESTINATION
+   ========================================================= */
 
 async function getApprovedDestination(userId) {
     const { data: admin, error: adminError } = await supabase
@@ -339,6 +498,10 @@ async function getApprovedDestination(userId) {
     return destination;
 }
 
+/* =========================================================
+   EDGE FUNCTION ERROR HANDLING
+   ========================================================= */
+
 async function getFunctionErrorDetails(error) {
     const context = error?.context;
 
@@ -407,6 +570,8 @@ async function invokeOtpFunction(body) {
         otpError.retryAfter = responseBody.retryAfter;
         otpError.cooldownUntil = responseBody.cooldownUntil;
         otpError.locked = responseBody.locked === true;
+        otpError.suspended = responseBody.suspended === true;
+        otpError.expired = responseBody.expired === true;
         otpError.status = details.status;
 
         throw otpError;
@@ -426,6 +591,8 @@ async function invokeOtpFunction(body) {
         otpError.retryAfter = data?.retryAfter;
         otpError.cooldownUntil = data?.cooldownUntil;
         otpError.locked = data?.locked === true;
+        otpError.suspended = data?.suspended === true;
+        otpError.expired = data?.expired === true;
 
         throw otpError;
     }
@@ -433,14 +600,101 @@ async function invokeOtpFunction(body) {
     return data;
 }
 
-/*
- * Background location capture.
- *
- * Runs AFTER the OTP request has succeeded. It is never awaited by the
- * login/OTP flow, never sends an OTP, and never throws. Any failure
- * (permission denied, unavailable, geocoding error, update error) is
- * only logged with console.warn.
- */
+/* =========================================================
+   RESEND OTP ACTION
+   ========================================================= */
+
+async function resendOtp() {
+    if (
+        resendSubmitting ||
+        !currentChallengeId ||
+        resendCooldownUntil > Date.now()
+    ) {
+        return;
+    }
+
+    resendSubmitting = true;
+    resendButton.disabled = true;
+    resendButton.textContent = "Sending...";
+
+    otpError.hidden = true;
+    otpError.textContent = "";
+
+    try {
+        const resendData = await invokeOtpFunction({
+            action: "resend",
+            challengeId: currentChallengeId
+        });
+
+        if (!resendData?.success) {
+            throw new Error(
+                resendData?.error || "Unable to resend OTP."
+            );
+        }
+
+        if (resendData.challengeId) {
+            currentChallengeId = resendData.challengeId;
+        }
+
+        clearOtpInputs();
+
+        startResendCooldown(
+            resendData.cooldownUntil,
+            resendData.retryAfter ?? 60
+        );
+
+        otpError.hidden = false;
+        otpError.textContent =
+            "A new verification code has been sent to your email.";
+        otpError.classList.remove("error");
+        otpError.style.color = "#2e8b57";
+
+        otpDigits[0]?.focus();
+
+    } catch (error) {
+        console.error("Resend OTP error:", error);
+
+        if (error.cooldown) {
+            startResendCooldown(
+                error.cooldownUntil,
+                error.retryAfter ?? 60
+            );
+        }
+
+        if (error.expired) {
+            setOtpError(
+                "Your verification request has expired. Please log in again."
+            );
+
+            resendButton.hidden = true;
+            resendCountdown.hidden = true;
+        } else {
+            setOtpError(
+                error.message || "Unable to resend OTP. Please try again."
+            );
+        }
+
+    } finally {
+        resendSubmitting = false;
+
+        resendButton.textContent = "Resend OTP";
+
+        if (resendCooldownUntil > Date.now()) {
+            resendButton.disabled = true;
+            resendButton.hidden = true;
+        } else {
+            resendButton.disabled = false;
+            resendButton.hidden = false;
+        }
+    }
+}
+
+resendButton.addEventListener("click", resendOtp);
+
+/* =========================================================
+   BACKGROUND LOCATION CAPTURE
+   ========================================================= */
+
 function captureLocationInBackground(challengeId) {
     const attemptId = ++locationAttemptId;
 
@@ -473,8 +727,6 @@ function captureLocationInBackground(challengeId) {
     return locationPromise;
 }
 
-// Gives the background location update a short chance to finish
-// before the page redirects, without ever blocking login for long.
 async function waitBrieflyForLocation(maxMs = 1500) {
     if (!locationPromise) return;
 
@@ -483,6 +735,10 @@ async function waitBrieflyForLocation(maxMs = 1500) {
         new Promise(resolve => setTimeout(resolve, maxMs))
     ]);
 }
+
+/* =========================================================
+   LOGIN SUBMISSION
+   ========================================================= */
 
 form.addEventListener("submit", async event => {
     event.preventDefault();
@@ -503,13 +759,13 @@ form.addEventListener("submit", async event => {
         const password = passwordInput.value;
 
         verifiedSession = null;
+        currentChallengeId = null;
 
         // Invalidate any location work from a previous attempt.
         locationAttemptId++;
         locationPromise = null;
         loginLocation = null;
 
-        // No location wait here: password check and OTP sending start immediately.
         const requestData = await invokeOtpFunction({
             action: "request",
             email,
@@ -524,11 +780,24 @@ form.addEventListener("submit", async event => {
             );
         }
 
+        currentChallengeId = challengeId;
+
         passwordInput.value = "";
 
         showMessage(`A verification code was sent to ${email}.`);
 
         openOtpModal(email);
+
+        // Use the cooldown values returned by the backend.
+        startResendCooldown(
+            requestData.resendCooldownUntil ||
+            requestData.cooldownUntil ||
+            null,
+            requestData.resendRetryAfter ??
+            requestData.retryAfter ??
+            60
+        );
+
         button.textContent = "Waiting for verification...";
 
         // Fire and forget: does not delay or interrupt OTP verification.
@@ -566,7 +835,7 @@ form.addEventListener("submit", async event => {
                 try {
                     const verifyData = await invokeOtpFunction({
                         action: "verify",
-                        challengeId,
+                        challengeId: currentChallengeId,
                         otp: code
                     });
 
@@ -582,6 +851,7 @@ form.addEventListener("submit", async event => {
                     verifiedSession = verifyData.session;
 
                     stopOtpCooldown();
+                    stopResendCooldown();
 
                     otpError.hidden = true;
                     otpError.textContent = "";
@@ -599,7 +869,7 @@ form.addEventListener("submit", async event => {
                     if (error.cooldown) {
                         startOtpCooldown(
                             error.cooldownUntil,
-                            error.retryAfter || 60
+                            error.retryAfter ?? 60
                         );
                     } else {
                         setOtpError(
@@ -634,9 +904,12 @@ form.addEventListener("submit", async event => {
         });
 
         if (otp === null) {
+            currentChallengeId = null;
+
             showMessage(
                 "Verification cancelled. Please log in again."
             );
+
             return;
         }
 

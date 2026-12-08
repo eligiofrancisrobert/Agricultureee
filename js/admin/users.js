@@ -1,4 +1,3 @@
-
 import {
     h, table, badge, person, select, fmtDate, toast, pageHead, ROLE
 } from './ui.js';
@@ -92,7 +91,11 @@ export async function render(root, ctx) {
                         user,
                         nextStatus,
                         nextStatus === 'active' ? 'Approved' : 'Rejected'
-                    )
+                    ),
+                    async () => {
+                        await draw();
+                        ctx.refreshBadge();
+                    }
                 )
             }, 'View details'),
 
@@ -202,7 +205,6 @@ export async function render(root, ctx) {
                 ? await listDeletedUsers()
                 : await listUsers();
 
-            // Load security information only for non-deleted accounts.
             const securityAccounts = status === 'deleted'
                 ? []
                 : await listLoginSecurityAccounts();

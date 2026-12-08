@@ -26,7 +26,8 @@
 
 .permission-role-field,
 .permission-user-field,
-.permission-search-field {
+.permission-search-field,
+.backup-schedule-field {
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -35,7 +36,8 @@
 
 .permission-role-field label,
 .permission-user-field label,
-.permission-search-field label {
+.permission-search-field label,
+.backup-schedule-field label {
     color: var(--muted);
     font-size: .8rem;
     font-weight: 500;
@@ -49,6 +51,7 @@
     border-radius: 10px;
     background: var(--card);
     color: var(--text);
+    font: inherit;
     transition: border-color .2s, box-shadow .2s;
 }
 
@@ -430,6 +433,59 @@
     background: color-mix(in srgb, var(--error) 20%, var(--card));
 }
 
+/* ---------- Spinner + in-progress notices (were missing) ---------- */
+.backup-spinner {
+    display: inline-block;
+    flex-shrink: 0;
+    width: 18px;
+    height: 18px;
+    border: 3px solid color-mix(in srgb, var(--primary) 22%, transparent);
+    border-top-color: var(--primary);
+    border-radius: 50%;
+    animation: backup-download-spin .8s linear infinite;
+}
+
+.backup-active-notice {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-bottom: 20px;
+    padding: 14px 16px;
+    border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border));
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--warning) 14%, var(--card));
+    color: var(--text);
+}
+
+.backup-active-notice>div {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+}
+
+.backup-active-notice strong {
+    font-size: .9rem;
+    font-weight: 600;
+}
+
+.backup-active-notice small {
+    color: var(--muted);
+    font-size: .78rem;
+    line-height: 1.5;
+}
+
+.backup-progress-indicator {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 12px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--warning) 14%, var(--card));
+    color: var(--text);
+    font-size: .8rem;
+}
+
 /* Overview cards */
 .backup-overview {
     display: grid;
@@ -465,6 +521,7 @@
     color: var(--muted);
     font-size: .76rem;
     line-height: 1.5;
+    overflow-wrap: anywhere;
 }
 
 /* Panels */
@@ -490,21 +547,64 @@
     margin-top: 10px;
 }
 
-/* Schedule */
+/* Buttons inside panels */
+.backup-panel .btn:disabled {
+    opacity: .55;
+    cursor: not-allowed;
+}
+
+/* Fallback in case admin.css has no .btn-danger */
+.backup-panel .btn-danger {
+    border: 1px solid var(--error);
+    background: var(--error);
+    color: #fff;
+    cursor: pointer;
+}
+
+.backup-panel .btn-danger:hover:not(:disabled) {
+    filter: brightness(1.08);
+}
+
+/* ---------- Schedule ---------- */
 .backup-schedule-controls {
     display: flex;
-    align-items: center;
+    align-items: flex-end;
     flex-wrap: wrap;
-    gap: 12px;
+    gap: 16px;
 }
 
-.backup-schedule-controls label {
-    font-size: .85rem;
+.backup-schedule-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    color: var(--text);
+    font-size: .88rem;
     font-weight: 500;
+    cursor: pointer;
 }
 
-.backup-schedule-controls select {
-    width: min(240px, 100%);
+.backup-schedule-toggle input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    accent-color: var(--primary);
+    cursor: pointer;
+}
+
+.backup-schedule-toggle input[type="checkbox"]:disabled {
+    cursor: not-allowed;
+}
+
+.backup-schedule-controls .backup-schedule-field {
+    flex: 1 1 180px;
+    max-width: 260px;
+}
+
+/* Recovery backup picker sits on its own row */
+.backup-recovery-panel>.backup-schedule-field {
+    max-width: none;
+    margin-bottom: 16px;
 }
 
 /* ---------- Backup history ---------- */
@@ -514,7 +614,13 @@
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 12px;
+    margin-top: 20px;
     margin-bottom: 16px;
+}
+
+/* Header is the first child in the History panel → no extra top gap */
+.backup-panel>.backup-history-header:first-child {
+    margin-top: 0;
 }
 
 .backup-history-header h3 {
@@ -548,6 +654,7 @@
 .backup-history-heading strong {
     font-size: .92rem;
     font-weight: 600;
+    overflow-wrap: anywhere;
 }
 
 .backup-history-details {
@@ -591,6 +698,10 @@
     font-weight: 600;
 }
 
+.backup-download-button {
+    align-self: flex-start;
+}
+
 .backup-history-link {
     align-self: flex-start;
     color: var(--primary);
@@ -604,6 +715,7 @@
 }
 
 .backup-history-error {
+    display: block;
     padding: 8px 12px;
     border-left: 3px solid var(--error);
     border-radius: 6px;
@@ -628,6 +740,10 @@
     border-color: color-mix(in srgb, var(--error) 35%, var(--border));
 }
 
+.backup-recovery-panel .backup-overview {
+    margin-bottom: 16px;
+}
+
 .backup-warning {
     margin-bottom: 16px;
     padding: 13px 15px;
@@ -637,11 +753,6 @@
     color: var(--text);
     font-size: .84rem;
     line-height: 1.6;
-}
-
-.backup-panel .btn:disabled {
-    opacity: .55;
-    cursor: not-allowed;
 }
 
 /* =========================================
@@ -695,6 +806,12 @@
     line-height: 1.6;
 }
 
+@keyframes backup-download-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
 /* ---------- Dark mode (only what tokens can't cover) ---------- */
 :root[data-theme="dark"] .permission-notice {
     background: color-mix(in srgb, var(--warning) 10%, var(--card));
@@ -715,16 +832,10 @@
 :root[data-theme="dark"] .permission-selected-account {
     background: color-mix(in srgb, var(--primary) 12%, var(--card));
 }
-@keyframes backup-download-spin {
-    to {
-        transform: rotate(360deg);
-    }
-}
 
-@media (prefers-reduced-motion: reduce) {
-    .backup-download-spinner {
-        animation-duration: 2s;
-    }
+:root[data-theme="dark"] .backup-active-notice,
+:root[data-theme="dark"] .backup-progress-indicator {
+    background: color-mix(in srgb, var(--warning) 10%, var(--card));
 }
 
 /* ---------- Responsive ---------- */
@@ -770,7 +881,12 @@
         flex-direction: column;
     }
 
-    .backup-schedule-controls select {
+    .backup-schedule-controls .backup-schedule-field {
+        flex: 1 1 auto;
+        max-width: none;
+    }
+
+    .backup-schedule-controls .btn {
         width: 100%;
     }
 }
@@ -805,6 +921,18 @@
     .permission-footer .btn {
         flex: 1 1 100%;
     }
+
+    .backup-panel {
+        padding: 16px 14px;
+    }
+
+    .backup-history-heading {
+        flex-wrap: wrap;
+    }
+
+    .backup-download-button {
+        align-self: stretch;
+    }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -813,5 +941,135 @@
     .permission-toggle-thumb,
     .form-control {
         transition: none;
+    }
+
+    .backup-download-spinner,
+    .backup-spinner {
+        animation-duration: 2s;
+    }
+}
+
+/* =========================================
+   GENERIC APP MODAL (replaces alert / confirm / prompt)
+========================================= */
+
+.app-modal {
+    position: fixed;
+    inset: 0;
+    z-index: 100000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: rgba(0, 0, 0, .6);
+    backdrop-filter: blur(4px);
+    animation: app-modal-fade .15s ease-out;
+}
+
+.app-modal-card {
+    width: 100%;
+    max-width: 440px;
+    max-height: calc(100vh - 40px);
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 24px;
+    border: 1px solid var(--border);
+    border-radius: var(--r);
+    background: var(--card);
+    color: var(--text);
+    box-shadow: var(--shadow);
+    animation: app-modal-pop .18s ease-out;
+}
+
+.app-modal-card.is-danger {
+    border-top: 3px solid var(--error);
+}
+
+.app-modal-card h3 {
+    margin: 0;
+    font-size: 1.08rem;
+    font-weight: 600;
+}
+
+.app-modal-message {
+    margin: 0;
+    color: var(--muted);
+    font-size: .88rem;
+    line-height: 1.6;
+}
+
+.app-modal-detail {
+    display: block;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--border) 25%, var(--card));
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: .78rem;
+    overflow-wrap: anywhere;
+    user-select: all;
+}
+
+.app-modal-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.app-modal-field label {
+    color: var(--muted);
+    font-size: .8rem;
+    font-weight: 500;
+}
+
+.app-modal-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+    margin-top: 4px;
+}
+
+.app-modal-actions .btn:disabled {
+    opacity: .55;
+    cursor: not-allowed;
+}
+
+.app-modal .btn-danger {
+    border: 1px solid var(--error);
+    background: var(--error);
+    color: #fff;
+    cursor: pointer;
+}
+
+.app-modal .btn-danger:hover:not(:disabled) {
+    filter: brightness(1.08);
+}
+
+@keyframes app-modal-fade {
+    from { opacity: 0; }
+    to   { opacity: 1; }
+}
+
+@keyframes app-modal-pop {
+    from { opacity: 0; transform: translateY(8px) scale(.98); }
+    to   { opacity: 1; transform: none; }
+}
+
+@media (max-width: 480px) {
+    .app-modal-actions {
+        flex-direction: column-reverse;
+    }
+
+    .app-modal-actions .btn {
+        width: 100%;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .app-modal,
+    .app-modal-card {
+        animation: none;
     }
 }

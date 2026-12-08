@@ -118,6 +118,73 @@ export async function listDeletedUsers() {
     return fetchProfiles({ deleted: true });
 }
 
+// --- Edit user personal information ----------------------------------------
+
+export async function updateUserPersonalInfo(userId, formData) {
+    if (!userId) {
+        throw new Error('A valid user ID is required.');
+    }
+
+    const firstName = String(formData.first_name ?? '').trim();
+    const middleName = String(formData.middle_name ?? '').trim();
+    const surname = String(formData.surname ?? '').trim();
+    const suffix = String(formData.suffix ?? '').trim();
+    const phone = String(formData.phone ?? '').trim();
+    const address = String(formData.residential_address ?? '').trim();
+
+    if (!firstName) {
+        throw new Error('First name is required.');
+    }
+
+    if (!surname) {
+        throw new Error('Surname is required.');
+    }
+
+    if (phone && !/^[0-9+\-()\s]{7,20}$/.test(phone)) {
+        throw new Error('Please enter a valid phone number.');
+    }
+
+    const fullName = [
+        firstName,
+        middleName,
+        surname,
+        suffix
+    ].filter(Boolean).join(' ');
+
+    const { data, error } = await supabase
+        .from('profiles')
+        .update({
+            first_name: firstName,
+            middle_name: middleName || null,
+            surname,
+            suffix: suffix || null,
+            full_name: fullName,
+            phone: phone || null,
+            residential_address: address || null
+        })
+        .eq('id', userId)
+        .is('deleted_at', null)
+        .select(COLUMNS)
+        .maybeSingle();
+
+    if (error) {
+        console.error('Failed to update user personal information:', error);
+        throw new Error(
+            error.message || 'Could not update personal information.'
+        );
+    }
+
+    if (!data) {
+        throw new Error(
+            'User information was not updated. The account may have been deleted or you may not have permission.'
+        );
+    }
+
+    log('Updated user personal information', userId);
+
+    return normalize(data);
+}
+
 // --- Login security / Account lockdown --------------------------------------
 
 export async function listLoginSecurityAccounts() {

@@ -1,4 +1,3 @@
-
 import { supabase } from '../connection.js';
 import { h, pageHead, select, toast } from './ui.js';
 
@@ -32,6 +31,18 @@ let backupPollTimer = null;
 let backupPollInFlight = false;
 
 const BACKUP_POLL_INTERVAL = 4000;
+
+// System Recovery state
+let restoreHistory = [];
+let restoreLoading = false;
+let restoreLoadError = '';
+let restoreCreating = false;
+let restorePollTimer = null;
+let restorePollInFlight = false;
+let selectedRestoreBackupId = '';
+let restoreConfirming = false;
+
+const RESTORE_POLL_INTERVAL = 4000;
 
 // Automatic Backup Schedule state
 let backupSchedule = {
@@ -302,7 +313,7 @@ function getSelectedAccount() {
 }
 
 // ----------------------------------------
-// SYSTEM BACKUP HELPERS
+// GENERAL HELPERS
 // ----------------------------------------
 
 function formatBackupDate(value) {
@@ -365,162 +376,173 @@ function getBackupStatusClass(status) {
     return 'pending';
 }
 
-// ----------------------------------------
-// AUTOMATIC BACKUP SCHEDULE
-// ----------------------------------------
-
-async function loadBackupSchedule() {
-    if (backupScheduleLoading) return;
-
-    backupScheduleLoading = true;
-    backupScheduleLoaded = false;
-    render();
-
-    try {
-        const { data, error } = await supabase
-            .from('backup_schedule_settings')
-            .select('id, enabled, backup_time, timezone')
-            .eq('id', 1)
-            .maybeSingle();
-
-        if (error) throw error;
-
-        if (!data) {
-            throw new Error('Backup schedule settings record was not found.');
-        }
-
-        backupSchedule = {
-            enabled: Boolean(data.enabled),
-            backup_time: String(data.backup_time || '02:00:00').slice(0, 5),
-            timezone: data.timezone || 'Asia/Manila',
-        };
-
-        backupScheduleLoaded = true;
-
-    } catch (error) {
-        console.error('Failed to load backup schedule:', error);
-        toast(error.message || 'Failed to load automatic backup schedule.');
-
-    } finally {
-        backupScheduleLoading = false;
-        render();
-    }
-}
-
-function updateBackupSchedule(field, value) {
-    if (backupScheduleSaving || backupScheduleLoading) return;
-
-    backupSchedule = {
-        ...backupSchedule,
-        [field]: value,
-    };
-
-    render();
-
-    const control = $(`[data-backup-schedule="${field}"]`);
-
-    if (control) {
-        control.focus();
-    }
-}
-
-async function saveBackupSchedule() {
-    if (
-        backupScheduleSaving
-        || backupScheduleLoading
-        || !backupScheduleLoaded
-    ) {
-        return;
-    }
-
-    const time = String(backupSchedule.backup_time || '').trim();
-    const timezone = String(backupSchedule.timezone || '').trim();
-
-    if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) {
-        toast('Please enter a valid backup time.');
-        return;
-    }
-
-    if (!timezone) {
-        toast('Please enter a valid timezone.');
-        return;
-    }
-
-    backupScheduleSaving = true;
-    render();
-
-    try {
-        const { data, error } = await supabase
-            .from('backup_schedule_settings')
-            .update({
-                enabled: Boolean(backupSchedule.enabled),
-                backup_time: `${time}:00`,
-                timezone,
-                updated_by: currentUserId,
-                updated_at: new Date().toISOString(),
-            })
-            .eq('id', 1)
-            .select('id, enabled, backup_time, timezone')
-            .maybeSingle();
-
-        if (error) throw error;
-
-        if (!data) {
-            throw new Error(
-                'Schedule was not saved. Check the admin update permission for backup_schedule_settings.'
-            );
-        }
-
-        backupSchedule = {
-            enabled: Boolean(data.enabled),
-            backup_time: String(data.backup_time || '02:00:00').slice(0, 5),
-            timezone: data.timezone || 'Asia/Manila',
-        };
-
-        toast('Automatic backup schedule saved successfully.');
-
-    } catch (error) {
-        console.error('Failed to save backup schedule:', error);
-        toast(error.message || 'Failed to save automatic backup schedule.');
-
-    } finally {
-        backupScheduleSaving = false;
-        render();
-    }
-}
-
-// ----------------------------------------
-// BACKUP AUTOMATIC POLLING
-// ----------------------------------------
-
-function hasActiveBackup() {
-    return backupHistory.some((backup) =>
-        ['pending', 'running'].includes(
-            String(backup.status || '').toLowerCase()
-        )
+function isRestoreActive(restore) {
+    return ['pending', 'running'].includes(
+        String(restore?.status || '').toLowerCase()
     );
 }
 
-function stopBackupPolling() {
-    if (backupPollTimer) {
-        clearInterval(backupPollTimer);
-        backupPollTimer = null;
-    }
+function hasActiveRestore() {
+    return restoreHistory.some(isRestoreActive);
 }
 
-function syncBackupPolling() {
-    if (hasActiveBackup()) {
-        if (backupPollTimer) return;
-
-        backupPollTimer = setInterval(() => {
-            loadBackupHistory({ silent: true });
-        }, BACKUP_POLL_INTERVAL);
-
-        return;
-    }
-
-    stopBackupPolling();
+function getSelectedRestoreBackup() {
+    return backupHistory.find(
+        (backup) => backup.id === selectedRestoreBackupId
+    ) || null;
 }
+
+function isBackupRestorable(backup) {
+    return Boolean(
+        backup
+        && String(backup.status || '').toLowerCase() === 'completed'
+        && String(backup.database_status || '').toLowerCase() === 'completed'
+        && backup.workflow_run_id
+        && backup.artifact_name
+    );
+}
+
+// ----------------------------------------
+// GENERIC MODAL (replaces alert / confirm / prompt)
+// ----------------------------------------
+
+function appModal({
+    title = 'Confirm',
+    message = '',
+    detail = '',
+    confirmText = 'Confirm',
+    cancelText = 'Cancel',
+    showCancel = true,
+    danger = false,
+    requireText = null,
+    inputLabel = '',
+} = {}) {
+    return new Promise((resolve) => {
+        const previousFocus = document.activeElement;
+
+        const overlay = h('div', {
+            class: 'app-modal',
+            role: 'dialog',
+            'aria-modal': 'true',
+            'aria-labelledby': 'app-modal-title',
+        });
+
+        let input = null;
+
+        const confirmBtn = h(
+            'button',
+            {
+                type: 'button',
+                class: `btn ${danger ? 'btn-danger' : 'btn-primary'}`,
+            },
+            confirmText
+        );
+
+        const cancelBtn = showCancel
+            ? h(
+                'button',
+                { type: 'button', class: 'btn btn-secondary' },
+                cancelText
+            )
+            : null;
+
+        if (requireText !== null) {
+            confirmBtn.disabled = true;
+
+            input = h('input', {
+                type: 'text',
+                class: 'form-control',
+                autocomplete: 'off',
+                spellcheck: 'false',
+                'aria-label': inputLabel || 'Confirmation',
+                oninput: () => {
+                    confirmBtn.disabled =
+                        input.value.trim() !== String(requireText);
+                },
+            });
+        }
+
+        const card = h(
+            'div',
+            { class: `app-modal-card ${danger ? 'is-danger' : ''}` },
+            h('h3', { id: 'app-modal-title' }, title),
+            message ? h('p', { class: 'app-modal-message' }, message) : null,
+            detail ? h('code', { class: 'app-modal-detail' }, detail) : null,
+            input
+                ? h(
+                    'div',
+                    { class: 'app-modal-field' },
+                    inputLabel ? h('label', {}, inputLabel) : null,
+                    input
+                )
+                : null,
+            h(
+                'div',
+                { class: 'app-modal-actions' },
+                cancelBtn,
+                confirmBtn
+            )
+        );
+
+        overlay.appendChild(card);
+
+        const close = (result) => {
+            document.removeEventListener('keydown', onKeydown, true);
+            overlay.remove();
+            previousFocus?.focus?.();
+            resolve(result);
+        };
+
+        const onKeydown = (event) => {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                close(false);
+                return;
+            }
+
+            if (event.key === 'Enter' && !confirmBtn.disabled) {
+                event.preventDefault();
+                close(true);
+                return;
+            }
+
+            if (event.key === 'Tab') {
+                const focusable = [
+                    ...card.querySelectorAll('button:not(:disabled), input'),
+                ];
+
+                if (focusable.length === 0) return;
+
+                const first = focusable[0];
+                const last = focusable[focusable.length - 1];
+
+                if (event.shiftKey && document.activeElement === first) {
+                    event.preventDefault();
+                    last.focus();
+                } else if (!event.shiftKey && document.activeElement === last) {
+                    event.preventDefault();
+                    first.focus();
+                }
+            }
+        };
+
+        confirmBtn.addEventListener('click', () => close(true));
+        cancelBtn?.addEventListener('click', () => close(false));
+
+        overlay.addEventListener('mousedown', (event) => {
+            if (event.target === overlay && showCancel) close(false);
+        });
+
+        document.addEventListener('keydown', onKeydown, true);
+        document.body.appendChild(overlay);
+
+        (input || cancelBtn || confirmBtn).focus();
+    });
+}
+
+// ----------------------------------------
+// SYSTEM BACKUP HELPERS
+// ----------------------------------------
 
 async function loadBackupHistory({ silent = false } = {}) {
     if (backupPollInFlight) return;
@@ -563,6 +585,16 @@ async function loadBackupHistory({ silent = false } = {}) {
         backupHistory = data || [];
         backupLoadError = '';
 
+        if (
+            !selectedRestoreBackupId
+            || !backupHistory.some(
+                (backup) => backup.id === selectedRestoreBackupId
+            )
+        ) {
+            const latestRestorable = backupHistory.find(isBackupRestorable);
+            selectedRestoreBackupId = latestRestorable?.id || '';
+        }
+
     } catch (error) {
         console.error('Failed to load backup history:', error);
 
@@ -580,6 +612,35 @@ async function loadBackupHistory({ silent = false } = {}) {
         render();
         syncBackupPolling();
     }
+}
+
+function hasActiveBackup() {
+    return backupHistory.some((backup) =>
+        ['pending', 'running'].includes(
+            String(backup.status || '').toLowerCase()
+        )
+    );
+}
+
+function stopBackupPolling() {
+    if (backupPollTimer) {
+        clearInterval(backupPollTimer);
+        backupPollTimer = null;
+    }
+}
+
+function syncBackupPolling() {
+    if (hasActiveBackup()) {
+        if (backupPollTimer) return;
+
+        backupPollTimer = setInterval(() => {
+            loadBackupHistory({ silent: true });
+        }, BACKUP_POLL_INTERVAL);
+
+        return;
+    }
+
+    stopBackupPolling();
 }
 
 async function createSystemBackup() {
@@ -920,6 +981,636 @@ function renderBackupHistoryItem(backup) {
 }
 
 // ----------------------------------------
+// AUTOMATIC BACKUP SCHEDULE
+// ----------------------------------------
+
+async function loadBackupSchedule() {
+    if (backupScheduleLoading) return;
+
+    backupScheduleLoading = true;
+    backupScheduleLoaded = false;
+    render();
+
+    try {
+        const { data, error } = await supabase
+            .from('backup_schedule_settings')
+            .select('id, enabled, backup_time, timezone')
+            .eq('id', 1)
+            .maybeSingle();
+
+        if (error) throw error;
+
+        if (!data) {
+            throw new Error('Backup schedule settings record was not found.');
+        }
+
+        backupSchedule = {
+            enabled: Boolean(data.enabled),
+            backup_time: String(data.backup_time || '02:00:00').slice(0, 5),
+            timezone: data.timezone || 'Asia/Manila',
+        };
+
+        backupScheduleLoaded = true;
+
+    } catch (error) {
+        console.error('Failed to load backup schedule:', error);
+        toast(error.message || 'Failed to load automatic backup schedule.');
+
+    } finally {
+        backupScheduleLoading = false;
+        render();
+    }
+}
+
+function updateBackupSchedule(field, value) {
+    if (backupScheduleSaving || backupScheduleLoading) return;
+
+    backupSchedule = {
+        ...backupSchedule,
+        [field]: value,
+    };
+
+    render();
+
+    const control = $(`[data-backup-schedule="${field}"]`);
+
+    if (control) {
+        control.focus();
+    }
+}
+
+async function saveBackupSchedule() {
+    if (
+        backupScheduleSaving
+        || backupScheduleLoading
+        || !backupScheduleLoaded
+    ) {
+        return;
+    }
+
+    const time = String(backupSchedule.backup_time || '').trim();
+    const timezone = String(backupSchedule.timezone || '').trim();
+
+    if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+        toast('Please enter a valid backup time.');
+        return;
+    }
+
+    if (!timezone) {
+        toast('Please enter a valid timezone.');
+        return;
+    }
+
+    backupScheduleSaving = true;
+    render();
+
+    try {
+        const { data, error } = await supabase
+            .from('backup_schedule_settings')
+            .update({
+                enabled: Boolean(backupSchedule.enabled),
+                backup_time: `${time}:00`,
+                timezone,
+                updated_by: currentUserId,
+                updated_at: new Date().toISOString(),
+            })
+            .eq('id', 1)
+            .select('id, enabled, backup_time, timezone')
+            .maybeSingle();
+
+        if (error) throw error;
+
+        if (!data) {
+            throw new Error(
+                'Schedule was not saved. Check the admin update permission for backup_schedule_settings.'
+            );
+        }
+
+        backupSchedule = {
+            enabled: Boolean(data.enabled),
+            backup_time: String(data.backup_time || '02:00:00').slice(0, 5),
+            timezone: data.timezone || 'Asia/Manila',
+        };
+
+        toast('Automatic backup schedule saved successfully.');
+
+    } catch (error) {
+        console.error('Failed to save backup schedule:', error);
+        toast(error.message || 'Failed to save automatic backup schedule.');
+
+    } finally {
+        backupScheduleSaving = false;
+        render();
+    }
+}
+
+// ----------------------------------------
+// SYSTEM RECOVERY
+// ----------------------------------------
+
+function stopRestorePolling() {
+    if (restorePollTimer) {
+        clearInterval(restorePollTimer);
+        restorePollTimer = null;
+    }
+}
+
+function syncRestorePolling() {
+    if (hasActiveRestore()) {
+        if (restorePollTimer) return;
+
+        restorePollTimer = setInterval(() => {
+            loadRestoreHistory({ silent: true });
+        }, RESTORE_POLL_INTERVAL);
+
+        return;
+    }
+
+    stopRestorePolling();
+}
+
+async function loadRestoreHistory({ silent = false } = {}) {
+    if (restorePollInFlight) return;
+
+    restorePollInFlight = true;
+
+    if (!silent) {
+        restoreLoading = true;
+        restoreLoadError = '';
+        render();
+    }
+
+    try {
+        const { data, error } = await supabase
+            .from('system_restore_logs')
+            .select(`
+                id,
+                backup_id,
+                requested_by,
+                status,
+                database_status,
+                storage_status,
+                workflow_run_id,
+                workflow_run_url,
+                error_message,
+                details,
+                started_at,
+                completed_at,
+                created_at,
+                updated_at
+            `)
+            .order('created_at', { ascending: false })
+            .limit(10);
+
+        if (error) throw error;
+
+        restoreHistory = data || [];
+        restoreLoadError = '';
+
+    } catch (error) {
+        console.error('Failed to load restore history:', error);
+
+        if (!silent) {
+            restoreLoadError = error.message
+                || 'Failed to load recovery history.';
+        }
+
+    } finally {
+        restorePollInFlight = false;
+
+        if (!silent) {
+            restoreLoading = false;
+        }
+
+        render();
+        syncRestorePolling();
+    }
+}
+
+async function startSystemRestore() {
+    if (restoreCreating || hasActiveRestore()) return;
+
+    const backup = getSelectedRestoreBackup();
+
+    if (!isBackupRestorable(backup)) {
+        toast(
+            'Select a completed backup with a completed database backup and available GitHub artifact.'
+        );
+        return;
+    }
+
+    // Step 1: type the complete Backup ID (replaces window.prompt)
+    const idConfirmed = await appModal({
+        title: 'Confirm Production Recovery',
+        message:
+            'WARNING: This operation will restore the production database and overwrite current public database records. Records created after this backup may be lost.',
+        detail: backup.id,
+        inputLabel: 'To continue, type the complete Backup ID exactly',
+        requireText: backup.id,
+        confirmText: 'Continue',
+        danger: true,
+    });
+
+    if (!idConfirmed) return;
+
+    // Step 2: final confirmation (replaces window.confirm)
+    const finalConfirmed = await appModal({
+        title: 'Final Confirmation',
+        message:
+            'Start production database recovery using this backup?',
+        confirmText: 'Start Recovery',
+        danger: true,
+    });
+
+    if (!finalConfirmed) return;
+
+    restoreCreating = true;
+    restoreConfirming = true;
+    render();
+
+    try {
+        const { data, error } = await supabase.functions.invoke(
+            'admin-system-restore',
+            {
+                body: {
+                    backupId: backup.id,
+                    confirmation: backup.id,
+                },
+            }
+        );
+
+        if (error) {
+            throw new Error(
+                data?.error
+                || error.message
+                || 'Could not start the recovery workflow.'
+            );
+        }
+
+        if (!data?.success || !data?.restoreId) {
+            throw new Error(
+                data?.error
+                || 'The recovery service returned an unexpected response.'
+            );
+        }
+
+        toast('Production recovery successfully queued.');
+
+        await loadRestoreHistory();
+        syncRestorePolling();
+
+    } catch (error) {
+        console.error('Failed to start system recovery:', error);
+
+        toast(
+            error.message
+            || 'Failed to start production database recovery.'
+        );
+
+        // Retrieve logs in case the request reached the Edge Function
+        // but the frontend did not receive its response.
+        await loadRestoreHistory({ silent: true });
+
+    } finally {
+        restoreCreating = false;
+        restoreConfirming = false;
+        render();
+    }
+}
+
+function renderRestoreHistoryItem(restore) {
+    const statusClass = getBackupStatusClass(restore.status);
+    const active = isRestoreActive(restore);
+
+    const backup = backupHistory.find(
+        (item) => item.id === restore.backup_id
+    );
+
+    const elements = [
+        h(
+            'div',
+            { class: 'backup-history-heading' },
+            h(
+                'strong',
+                {},
+                `Recovery ${String(restore.id).slice(0, 8)}`
+            ),
+            h(
+                'span',
+                { class: `backup-status ${statusClass}` },
+                formatBackupStatus(restore.status)
+            )
+        ),
+
+        h(
+            'div',
+            { class: 'backup-history-details' },
+            h(
+                'div',
+                {},
+                h('strong', {}, 'Backup ID'),
+                h(
+                    'small',
+                    {},
+                    backup
+                        ? String(backup.id).slice(0, 8)
+                        : String(restore.backup_id || 'Not available')
+                )
+            ),
+            h(
+                'div',
+                {},
+                h('strong', {}, formatBackupDate(restore.created_at)),
+                h('small', {}, 'Recovery requested')
+            ),
+            h(
+                'div',
+                {},
+                h(
+                    'strong',
+                    {},
+                    formatBackupStatus(restore.database_status)
+                ),
+                h('small', {}, 'Database recovery')
+            )
+        ),
+
+        h(
+            'div',
+            { class: 'backup-history-components' },
+            h(
+                'span',
+                {},
+                `Database: ${formatBackupStatus(restore.database_status)}`
+            ),
+            h(
+                'span',
+                {},
+                `Storage: ${formatBackupStatus(restore.storage_status)}`
+            )
+        ),
+    ];
+
+    if (active) {
+        elements.push(
+            h(
+                'div',
+                { class: 'backup-progress-indicator' },
+                h('span', { class: 'backup-spinner' }),
+                h(
+                    'span',
+                    {},
+                    'Recovery is in progress. Status updates automatically.'
+                )
+            )
+        );
+    }
+
+    if (restore.workflow_run_url) {
+        elements.push(
+            h(
+                'a',
+                {
+                    href: restore.workflow_run_url,
+                    target: '_blank',
+                    rel: 'noopener noreferrer',
+                    class: 'backup-history-link',
+                },
+                'View recovery GitHub Actions run'
+            )
+        );
+    }
+
+    if (restore.error_message) {
+        elements.push(
+            h(
+                'small',
+                { class: 'backup-history-error' },
+                restore.error_message
+            )
+        );
+    }
+
+    return h(
+        'div',
+        { class: 'backup-history-item' },
+        ...elements
+    );
+}
+
+function renderSystemRecovery() {
+    const selectedBackup = getSelectedRestoreBackup();
+    const activeRestore = hasActiveRestore();
+
+    const restorableBackups = backupHistory.filter(isBackupRestorable);
+
+    const backupOptions = [
+        ['', 'Select a completed backup'],
+        ...restorableBackups.map((backup) => [
+            backup.id,
+            `${formatBackupDate(backup.created_at)} — ${String(backup.backup_type || 'manual').toUpperCase()} — ${formatBackupSize(backup.database_size_bytes)}`,
+        ]),
+    ];
+
+    const backupSelect = select(
+        backupOptions,
+        selectedRestoreBackupId,
+        (value) => {
+            if (restoreCreating || activeRestore) return;
+
+            selectedRestoreBackupId = value;
+            render();
+        },
+        'Select backup'
+    );
+
+    backupSelect.className = 'form-control';
+    backupSelect.disabled =
+        restoreLoading
+        || restoreCreating
+        || activeRestore
+        || restorableBackups.length === 0;
+
+    const selectedBackupDetails = selectedBackup
+        ? h(
+            'div',
+            { class: 'backup-overview' },
+            h(
+                'div',
+                { class: 'backup-overview-card' },
+                h('span', {}, 'Selected Backup'),
+                h(
+                    'strong',
+                    {},
+                    formatBackupDate(selectedBackup.created_at)
+                ),
+                h(
+                    'small',
+                    {},
+                    `ID: ${selectedBackup.id}`
+                )
+            ),
+            h(
+                'div',
+                { class: 'backup-overview-card' },
+                h('span', {}, 'Database Status'),
+                h(
+                    'strong',
+                    {},
+                    formatBackupStatus(selectedBackup.database_status)
+                ),
+                h(
+                    'small',
+                    {},
+                    `Database size: ${formatBackupSize(selectedBackup.database_size_bytes)}`
+                )
+            ),
+            h(
+                'div',
+                { class: 'backup-overview-card' },
+                h('span', {}, 'Backup Type'),
+                h(
+                    'strong',
+                    {},
+                    String(selectedBackup.backup_type || 'manual').toUpperCase()
+                ),
+                h(
+                    'small',
+                    {},
+                    `Backup status: ${formatBackupStatus(selectedBackup.status)}`
+                )
+            )
+        )
+        : h(
+            'p',
+            { class: 'backup-history-empty' },
+            'Select a completed database backup to prepare recovery.'
+        );
+
+    const historyContent = restoreLoading
+        ? h(
+            'div',
+            { class: 'backup-history-empty' },
+            'Loading recovery history...'
+        )
+        : restoreLoadError
+            ? h(
+                'div',
+                { class: 'backup-history-empty' },
+                restoreLoadError
+            )
+            : restoreHistory.length > 0
+                ? h(
+                    'div',
+                    { class: 'backup-history-list' },
+                    ...restoreHistory.map(renderRestoreHistoryItem)
+                )
+                : h(
+                    'div',
+                    { class: 'backup-history-empty' },
+                    'No recovery operations have been recorded.'
+                );
+
+    return h(
+        'div',
+        { class: 'backup-panel backup-recovery-panel' },
+
+        h('h3', {}, 'System Recovery'),
+
+        h(
+            'p',
+            {},
+            'Restore the production database using a previously completed database backup.'
+        ),
+
+        h(
+            'div',
+            { class: 'backup-warning' },
+            'WARNING: Production recovery overwrites existing public database records with the selected backup. Records created after that backup may be lost. Only proceed after verifying the selected backup.'
+        ),
+
+        h(
+            'div',
+            { class: 'backup-schedule-field' },
+            h('label', {}, 'Select Backup'),
+            backupSelect
+        ),
+
+        selectedBackupDetails,
+
+        activeRestore
+            ? h(
+                'div',
+                { class: 'backup-active-notice' },
+                h('span', { class: 'backup-spinner' }),
+                h(
+                    'div',
+                    {},
+                    h('strong', {}, 'A recovery operation is active'),
+                    h(
+                        'small',
+                        {},
+                        'Another production recovery cannot be started while the current operation is pending or running.'
+                    )
+                )
+            )
+            : null,
+
+        h(
+            'button',
+            {
+                type: 'button',
+                class: 'btn btn-danger',
+                disabled:
+                    restoreLoading
+                    || restoreCreating
+                    || activeRestore
+                    || !isBackupRestorable(selectedBackup),
+                onclick: startSystemRestore,
+            },
+            restoreCreating
+                ? 'Starting Recovery...'
+                : activeRestore
+                    ? 'Recovery in Progress...'
+                    : 'Restore Selected Backup'
+        ),
+
+        h(
+            'small',
+            { class: 'backup-note' },
+            'You must enter the complete Backup ID and confirm the operation before the production recovery workflow can start.'
+        ),
+
+        h(
+            'div',
+            { class: 'backup-history-header' },
+            h(
+                'div',
+                {},
+                h('h3', {}, 'Recovery History'),
+                h(
+                    'p',
+                    {},
+                    'Monitor previous and ongoing production recovery operations.'
+                )
+            ),
+            h(
+                'button',
+                {
+                    type: 'button',
+                    class: 'btn btn-secondary',
+                    disabled: restoreLoading,
+                    onclick: loadRestoreHistory,
+                },
+                restoreLoading ? 'Refreshing...' : 'Refresh'
+            )
+        ),
+
+        historyContent
+    );
+}
+
+// ----------------------------------------
 // EXISTING PERMISSION RENDERING
 // ----------------------------------------
 
@@ -1224,6 +1915,10 @@ function render() {
     );
 }
 
+// ----------------------------------------
+// ROLE AND ACCOUNT MANAGEMENT
+// ----------------------------------------
+
 async function changeRole(roleKey) {
     selectedRole = roleKey;
     selectedUserId = '';
@@ -1463,84 +2158,6 @@ async function savePermissions() {
     } finally {
         saving = false;
         render();
-    }
-}
-
-async function init() {
-    if (!root) return;
-
-    loading = true;
-    render();
-
-    try {
-        const { data: userData, error: userError } =
-            await supabase.auth.getUser();
-
-        if (userError) throw userError;
-
-        currentUserId = userData?.user?.id || null;
-
-        if (!currentUserId) {
-            throw new Error('Unable to verify administrator account.');
-        }
-
-        const { data: admin, error: adminError } = await supabase
-            .from('admin_users')
-            .select('user_id')
-            .eq('user_id', currentUserId)
-            .maybeSingle();
-
-        if (adminError) throw adminError;
-
-        if (!admin) {
-            root.replaceChildren(
-                h(
-                    'p',
-                    { class: 'empty' },
-                    'You are not authorized to manage individual permissions.'
-                )
-            );
-            return;
-        }
-
-        const { data: catalogData, error: catalogError } = await supabase
-            .from('permission_catalog')
-            .select('permission_key, module_name, action_name, description')
-            .order('module_name')
-            .order('action_name');
-
-        if (catalogError) throw catalogError;
-
-        catalog = catalogData || [];
-
-        for (const [roleKey, permissionSet] of Object.entries(ROLE_PERMISSIONS)) {
-            ROLE_PERMISSIONS[roleKey] = new Set(
-                [...permissionSet].filter((key) =>
-                    catalog.some((item) => item.permission_key === key)
-                )
-            );
-        }
-
-        loading = false;
-        render();
-
-        await Promise.all([
-            loadAccounts(),
-            loadBackupHistory(),
-            loadBackupSchedule(),
-        ]);
-
-    } catch (error) {
-        console.error('Admin Settings initialization failed:', error);
-        loading = false;
-
-        root.replaceChildren(
-            h(
-                'p',
-                { class: 'empty' },
-                error.message || 'Failed to load Individual Permissions.'
-            )
-        );
     }
 }
 
@@ -1850,35 +2467,100 @@ function renderBackupSection() {
             historyContent
         ),
 
-        h(
-            'div',
-            { class: 'backup-panel backup-recovery-panel' },
-            h('h3', {}, 'System Recovery'),
-            h(
-                'p',
-                {},
-                'Restore Tanikala data from a previously created backup.'
-            ),
-            h(
-                'div',
-                { class: 'backup-warning' },
-                'Recovery is currently unavailable. Restoring a backup can overwrite existing system data and must only be performed through a verified recovery process.'
-            ),
-            h(
-                'button',
-                {
-                    type: 'button',
-                    class: 'btn btn-danger',
-                    disabled: true,
-                },
-                'Restore Backup'
-            )
-        )
+        renderSystemRecovery()
     );
 }
 
+// ----------------------------------------
+// INITIALIZATION
+// ----------------------------------------
+
+async function init() {
+    if (!root) return;
+
+    loading = true;
+    render();
+
+    try {
+        const { data: userData, error: userError } =
+            await supabase.auth.getUser();
+
+        if (userError) throw userError;
+
+        currentUserId = userData?.user?.id || null;
+
+        if (!currentUserId) {
+            throw new Error('Unable to verify administrator account.');
+        }
+
+        const { data: admin, error: adminError } = await supabase
+            .from('admin_users')
+            .select('user_id')
+            .eq('user_id', currentUserId)
+            .maybeSingle();
+
+        if (adminError) throw adminError;
+
+        if (!admin) {
+            root.replaceChildren(
+                h(
+                    'p',
+                    { class: 'empty' },
+                    'You are not authorized to manage individual permissions.'
+                )
+            );
+            return;
+        }
+
+        const { data: catalogData, error: catalogError } = await supabase
+            .from('permission_catalog')
+            .select('permission_key, module_name, action_name, description')
+            .order('module_name')
+            .order('action_name');
+
+        if (catalogError) throw catalogError;
+
+        catalog = catalogData || [];
+
+        for (const [roleKey, permissionSet] of Object.entries(ROLE_PERMISSIONS)) {
+            ROLE_PERMISSIONS[roleKey] = new Set(
+                [...permissionSet].filter((key) =>
+                    catalog.some((item) => item.permission_key === key)
+                )
+            );
+        }
+
+        loading = false;
+        render();
+
+        await Promise.all([
+            loadAccounts(),
+            loadBackupHistory(),
+            loadBackupSchedule(),
+            loadRestoreHistory(),
+        ]);
+
+    } catch (error) {
+        console.error('Admin Settings initialization failed:', error);
+        loading = false;
+
+        root.replaceChildren(
+            h(
+                'p',
+                { class: 'empty' },
+                error.message || 'Failed to load Individual Permissions.'
+            )
+        );
+    }
+}
+
+// ----------------------------------------
+// VIEW ENTRY POINT
+// ----------------------------------------
+
 async function renderView(viewRoot) {
     stopBackupPolling();
+    stopRestorePolling();
 
     root = viewRoot || document.getElementById('view');
 
@@ -1904,11 +2586,20 @@ async function renderView(viewRoot) {
     backupLoadError = '';
     backupPollInFlight = false;
 
+    restoreHistory = [];
+    restoreLoading = false;
+    restoreLoadError = '';
+    restoreCreating = false;
+    restorePollInFlight = false;
+    selectedRestoreBackupId = '';
+    restoreConfirming = false;
+
     backupSchedule = {
         enabled: false,
         backup_time: '02:00:00',
         timezone: 'Asia/Manila',
     };
+
     backupScheduleLoading = false;
     backupScheduleSaving = false;
     backupScheduleLoaded = false;
