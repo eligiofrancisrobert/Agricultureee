@@ -1,4 +1,3 @@
-
 import { requireAdmin, logout, getStats } from './api.js';
 import { h, toast } from './ui.js';
 
@@ -9,6 +8,7 @@ const TITLES = {
     audit: 'Audit logs',
     settings: 'Settings',
     staff: 'Staff accounts',
+    'farm-activities': 'Farm Activities',
 };
 
 const root = document.getElementById('view');
@@ -20,16 +20,13 @@ const html = document.documentElement;
 let authorized = false;
 let checking = false;
 
-// Shared with every view.
 const ctx = { query: '', sub: '', refreshBadge };
 
-// #users/pending -> { key: 'users', sub: 'pending' }
 const route = () => {
     const [name, sub = ''] = location.hash.slice(1).split('/');
     return { key: TITLES[name] ? name : 'dashboard', sub };
 };
 
-/** Refresh the pending-application indicators from the admin statistics API. */
 async function refreshBadge() {
     try {
         const { pending } = await getStats();
@@ -61,7 +58,6 @@ function syncNav({ key, sub }) {
     if (key === 'users') setMenu(true);
 }
 
-/** Load and render the view selected by the current hash route. */
 async function show() {
     if (!authorized) return;
 
@@ -96,7 +92,6 @@ async function show() {
     }
 }
 
-/** Re-check admin authorization before exposing the admin interface. */
 async function boot() {
     if (checking) return;
 
@@ -131,7 +126,6 @@ function setupChrome() {
         localStorage.setItem('theme', next);
     });
 
-    // Users dropdown
     usersParent.addEventListener('click', () => {
         if (route().key !== 'users') {
             location.hash = 'users';
@@ -142,7 +136,6 @@ function setupChrome() {
 
     window.addEventListener('hashchange', show);
 
-    // Back/forward cache: re-check access instead of showing a stale admin page
     window.addEventListener('pageshow', (e) => {
         if (e.persisted) boot();
     });

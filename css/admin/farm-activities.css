@@ -1,0 +1,558 @@
+/* Base sa admin CSS: parehong tokens at breakpoints */
+.farm-activity-page {
+    display: flex;
+    flex-direction: column;
+    gap: clamp(18px, 2vw, 26px);
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    align-self: stretch;
+}
+
+.farm-activity-heading h2 {
+    margin: 0 0 6px;
+    font-size: 1.6rem;
+    overflow-wrap: anywhere;
+}
+
+.farm-activity-heading p {
+    margin: 0;
+    color: var(--muted);
+    font-size: .9rem;
+}
+
+/* Role cards */
+.farm-activity-role-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr));
+    gap: 16px;
+}
+
+.farm-activity-role-card {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    width: 100%;
+    min-width: 0;
+    min-height: 108px;
+    padding: 20px;
+    border: 1px solid var(--border);
+    border-radius: var(--r);
+    background: var(--card);
+    color: var(--text);
+    font-family: 'Poppins', sans-serif;
+    text-align: left;
+    box-shadow: var(--shadow);
+    cursor: pointer;
+    transition: border-color .2s, transform .2s;
+}
+
+.farm-activity-role-card:hover {
+    border-color: var(--primary);
+    transform: translateY(-2px);
+}
+
+.farm-activity-role-card:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 3px;
+}
+
+.farm-activity-role-icon {
+    display: grid;
+    place-items: center;
+    width: 54px;
+    height: 54px;
+    flex-shrink: 0;
+    border-radius: 14px;
+    background: var(--mint);
+    color: var(--primary-dark);
+    font-size: 1.7rem;
+    line-height: 1;
+}
+
+.farm-activity-role-icon svg {
+    width: 27px;
+    height: 27px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.farm-activity-role-info {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.farm-activity-role-info strong {
+    font: 600 1.05rem 'Outfit', sans-serif;
+}
+
+.farm-activity-role-info small {
+    color: var(--muted);
+    font-size: .8rem;
+    line-height: 1.5;
+}
+
+.farm-activity-role-arrow {
+    flex-shrink: 0;
+    color: var(--muted);
+    font-size: 1.6rem;
+    line-height: 1;
+    transition: transform .2s;
+}
+
+.farm-activity-role-card:hover .farm-activity-role-arrow {
+    color: var(--primary-dark);
+    transform: translateX(3px);
+}
+
+/* Napiling role */
+.farm-activity-role-card.active {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 2px var(--primary);
+}
+
+.farm-activity-role-card.active .farm-activity-role-arrow {
+    color: var(--primary-dark);
+    transform: rotate(90deg);
+}
+
+/* Records */
+.farm-activity-records {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    min-width: 0;
+}
+
+.farm-activity-records-header,
+.farm-activity-table-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.farm-activity-records-header h3 {
+    margin: 0 0 4px;
+    font: 600 1.3rem 'Outfit', sans-serif;
+}
+
+.farm-activity-records-header p {
+    margin: 0;
+    color: var(--muted);
+    font-size: .85rem;
+}
+
+.farm-activity-message {
+    margin: 0;
+    padding: 24px;
+    border: 1px dashed var(--border);
+    border-radius: var(--r);
+    color: var(--muted);
+    text-align: left;
+    font-size: .85rem;
+}
+
+.farm-activity-error {
+    border-color: #c0392b;
+    color: #c0392b;
+}
+
+.farm-activity-table-section {
+    min-width: 0;
+    padding: 18px;
+    border: 1px solid var(--border);
+    border-radius: var(--r);
+    background: var(--card);
+    box-shadow: var(--shadow);
+}
+
+.farm-activity-table-heading {
+    margin-bottom: 12px;
+}
+
+.farm-activity-table-heading h4 {
+    margin: 0;
+    font: 600 1.05rem 'Outfit', sans-serif;
+}
+
+.farm-activity-count {
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--mint);
+    color: var(--primary-dark);
+    font-size: .75rem;
+    font-weight: 500;
+}
+
+/* Table (large screen) */
+.farm-activity-table-scroll {
+    max-width: 100%;
+    overflow-x: auto;
+}
+
+.farm-activity-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: .8rem;
+}
+
+.farm-activity-table :is(th, td) {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    vertical-align: middle;
+}
+
+.farm-activity-table th {
+    color: var(--muted);
+    font-weight: 600;
+    text-transform: capitalize;
+    white-space: nowrap;
+}
+
+.farm-activity-record-value {
+    max-width: 220px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+/* Buttons */
+.farm-activity-actions,
+.farm-activity-editor-actions {
+    display: flex;
+    gap: 8px;
+}
+
+.farm-activity-btn {
+    padding: 7px 14px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--card);
+    color: var(--text);
+    font: 500 .78rem 'Poppins', sans-serif;
+    cursor: pointer;
+}
+
+.farm-activity-btn:hover:not(:disabled) {
+    border-color: var(--primary);
+}
+
+.farm-activity-btn.primary {
+    border-color: var(--primary);
+    background: var(--primary);
+    color: #fff;
+}
+
+.farm-activity-btn.danger {
+    color: #c0392b;
+}
+
+.farm-activity-btn.danger:hover:not(:disabled) {
+    border-color: #c0392b;
+    background: #c0392b;
+    color: #fff;
+}
+
+.farm-activity-btn:disabled {
+    opacity: .55;
+    cursor: not-allowed;
+}
+
+/* Editor */
+.farm-activity-editor {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+}
+
+.farm-activity-editor-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+}
+
+.farm-activity-editor-field label {
+    color: var(--muted);
+    font-size: .75rem;
+    text-transform: capitalize;
+}
+
+.farm-activity-editor-field :is(input, textarea) {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 9px 11px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--card);
+    color: var(--text);
+    font: inherit;
+}
+
+.farm-activity-editor-field input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+    accent-color: var(--primary);
+}
+
+.farm-activity-editor-field :is(input, textarea):disabled {
+    opacity: .6;
+}
+
+.farm-activity-editor-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+}
+
+/* Record cards (small screen) */
+.farm-activity-record-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+    align-items: start;
+    gap: 14px;
+}
+
+.farm-activity-record-card {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+    padding: 16px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+}
+
+.farm-activity-record-card dl {
+    display: grid;
+    grid-template-columns: minmax(90px, 40%) minmax(0, 1fr);
+    gap: 7px 10px;
+    margin: 0;
+    font-size: .8rem;
+}
+
+.farm-activity-record-card dt {
+    color: var(--muted);
+    text-transform: capitalize;
+    overflow-wrap: anywhere;
+}
+
+.farm-activity-record-card dd {
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.farm-activity-record-card .farm-activity-actions .farm-activity-btn {
+    flex: 1;
+    min-height: 40px;
+}
+
+/* Pages */
+.farm-activity-table-section {
+    scroll-margin-top: 80px;
+}
+
+.farm-activity-pager {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    margin-top: 14px;
+    color: var(--muted);
+    font-size: .8rem;
+}
+
+.farm-activity-pager .farm-activity-btn {
+    min-height: 40px;
+}
+
+@media (min-width: 1600px) {
+    .farm-activity-role-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+}
+
+/* Phone: 2 columns ang role cards */
+@media (max-width: 560px) {
+    .farm-activity-heading h2 {
+        font-size: 1.4rem;
+    }
+
+    .farm-activity-role-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+    }
+
+    .farm-activity-role-card {
+        flex-direction: column;
+        align-items: flex-start;
+        justify-content: flex-start;
+        gap: 10px;
+        min-height: 150px;
+        padding: 14px 12px;
+    }
+
+    .farm-activity-role-info {
+        flex: none;
+        width: 100%;
+    }
+
+    .farm-activity-role-info strong {
+        font-size: .95rem;
+    }
+
+    .farm-activity-role-info small {
+        font-size: .72rem;
+    }
+
+    .farm-activity-role-arrow {
+        display: none;
+    }
+
+    /* Ika-7 card: buong row para walang butas */
+    .farm-activity-role-card:last-child:nth-child(odd) {
+        grid-column: 1 / -1;
+        flex-direction: row;
+        align-items: center;
+        min-height: 0;
+    }
+
+    .farm-activity-table-section {
+        padding: 12px;
+    }
+
+    .farm-activity-pager {
+        justify-content: space-between;
+    }
+}
+
+@media (max-width: 360px) {
+    .farm-activity-role-card {
+        gap: 10px;
+        padding: 14px 10px;
+    }
+
+    .farm-activity-role-icon {
+        width: 44px;
+        height: 44px;
+    }
+
+    .farm-activity-role-icon svg {
+        width: 23px;
+        height: 23px;
+    }
+
+    .farm-activity-role-info strong {
+        font-size: .98rem;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+    .farm-activity-role-card,
+    .farm-activity-role-arrow {
+        transition: none;
+    }
+}
+
+/* Modal */
+.farm-activity-modal {
+    box-sizing: border-box;
+    width: min(420px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px);
+    margin: auto;
+    padding: 0;
+    overflow-y: auto;
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    background: var(--card);
+    color: var(--text);
+    font-family: 'Poppins', sans-serif;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, .25);
+}
+
+.farm-activity-modal::backdrop {
+    background: rgba(0, 0, 0, .5);
+}
+
+.farm-activity-modal-body {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 24px;
+    text-align: center;
+}
+
+.farm-activity-modal-icon {
+    display: grid;
+    place-items: center;
+    width: 54px;
+    height: 54px;
+    border-radius: 50%;
+    background: var(--mint);
+    font-size: 1.6rem;
+}
+
+.farm-activity-modal.danger .farm-activity-modal-icon {
+    background: rgba(192, 57, 43, .12);
+}
+
+.farm-activity-modal h3 {
+    margin: 0;
+    font: 600 1.2rem 'Outfit', sans-serif;
+}
+
+.farm-activity-modal p {
+    margin: 0;
+    color: var(--muted);
+    font-size: .85rem;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+}
+
+.farm-activity-modal-details {
+    box-sizing: border-box;
+    width: 100%;
+    margin: 0;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font-size: .72rem;
+    text-align: left;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.farm-activity-modal-actions {
+    display: flex;
+    width: 100%;
+    gap: 10px;
+    margin-top: 6px;
+}
+
+.farm-activity-modal-actions .farm-activity-btn {
+    flex: 1;
+    min-height: 42px;
+}
+
+.farm-activity-btn.danger.solid {
+    border-color: #c0392b;
+    background: #c0392b;
+    color: #fff;
+}
