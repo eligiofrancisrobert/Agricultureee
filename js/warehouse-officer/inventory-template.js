@@ -735,10 +735,6 @@ function openModal(form) {
     form.querySelector('input:not([type="file"]), select')?.focus();
 }
 
-/* =========================================================
-CUSTOM DIALOGS (replaces native alert() / confirm())
-========================================================= */
-
 let activeDialog = null;
 
 function injectDialogStyles() {
@@ -929,7 +925,6 @@ function openDialog({
     });
 }
 
-/** Replacement for alert(). */
 function showAlert(message, type = 'error', title = '') {
     const defaultTitles = {
         error: 'Something went wrong',
@@ -1169,6 +1164,67 @@ function createToolCard(
     });
 }
 
+/**
+ * Resolve the farm that the logged-in Warehouse Officer is assigned to.
+ *
+ * Flow: auth user -> staff_accounts (active Warehouse Officer, role_id 2)
+ *       -> warehouse_officer_farm_assignments (active, not soft-deleted).
+ *
+ * Returns:
+ *   - the officer's single active farm_id (string), or
+ *   - null when the logged-in user is not a Warehouse Officer (for example
+ *     an Admin), so Admin inserts keep working exactly as before.
+ *
+ * Throws when the user IS a Warehouse Officer but has no active farm
+ * assignment, or more than one (the farm cannot be chosen safely).
+ * RLS stays in charge: this only supplies the value the policy checks.
+ */
+async function getAssignedFarmId() {
+    const {
+        data: { user },
+        error: authError
+    } = await supabase.auth.getUser();
+
+    if (authError || !user) {
+        throw new Error('Unable to identify logged-in user.');
+    }
+
+    const { data: staff, error: staffError } = await supabase
+        .from('staff_accounts')
+        .select('staff_id')
+        .eq('user_id', user.id)
+        .eq('role_id', 2)
+        .eq('status_id', 1)
+        .maybeSingle();
+
+    if (staffError) throw staffError;
+
+    // Not an active Warehouse Officer (e.g. Admin): no farm scoping here.
+    if (!staff) return null;
+
+    const { data: assignments, error: assignmentError } = await supabase
+        .from('warehouse_officer_farm_assignments')
+        .select('farm_id')
+        .eq('staff_id', staff.staff_id)
+        .is('deleted_at', null)
+        .limit(2);
+
+    if (assignmentError) throw assignmentError;
+
+    if (!assignments?.length || !assignments[0].farm_id) {
+        throw new Error(
+            'No active farm assignment found for your Warehouse Officer account.'
+        );
+    }
+
+    if (assignments.length > 1) {
+        throw new Error(
+            'Multiple active farm assignments were found for your account. Please contact an administrator.'
+        );
+    }
+
+    return assignments[0].farm_id;
+}
 
 async function renderToolForm(category, item, onSaved) {
     const permissions = getInventoryPermissions(category);
@@ -1295,6 +1351,17 @@ async function renderToolForm(category, item, onSaved) {
                 || payload.tool_quantity < 0
             ) {
                 throw new Error('Quantity must be zero or greater.');
+            }
+
+            // New items only: attach the logged-in Warehouse Officer's farm.
+            // UPDATE keeps its existing behavior and never changes farm_id.
+            // Resolved before any photo upload so a failure leaves no orphan file.
+            if (!item) {
+                const assignedFarmId = await getAssignedFarmId();
+
+                if (assignedFarmId) {
+                    payload.farm_id = assignedFarmId;
+                }
             }
 
             const selectedPhoto = photoField.input.files?.[0];

@@ -479,6 +479,123 @@
     border-left-color: var(--error);
 }
 
+/* ============ CONFIRM MODAL ============ */
+.modal-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 10000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: rgb(20 18 16 / 55%);
+    backdrop-filter: blur(5px);
+    animation: modalOverlayIn 180ms ease-out;
+}
+
+:root[data-theme="dark"] .modal-overlay {
+    background: rgb(0 0 0 / 70%);
+}
+
+.modal-box {
+    box-sizing: border-box;
+    width: min(100%, 440px);
+    max-height: 90dvh;
+    padding: 28px;
+    overflow-y: auto;
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    background: var(--surface-card);
+    color: var(--primary-text);
+    box-shadow: 0 24px 80px rgb(0 0 0 / 35%);
+    animation: modalBoxIn 220ms ease-out;
+}
+
+.modal-box h3 {
+    margin: 0 0 10px;
+    color: var(--primary-text);
+    font-family: 'Outfit', sans-serif;
+    font-size: 1.25rem;
+    font-weight: 600;
+}
+
+.modal-message {
+    margin: 0 0 24px;
+    color: var(--secondary-text);
+    font-size: var(--fs-sm);
+    line-height: 1.65;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+}
+
+.modal-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+}
+
+.modal-actions .btn {
+    min-height: 42px;
+    padding: 8px 20px;
+    border: 1px solid var(--primary-color);
+    border-radius: 999px;
+    background: var(--primary-color);
+    color: #FFFFFF;
+    font-family: inherit;
+    font-size: var(--fs-sm);
+    font-weight: 600;
+    cursor: pointer;
+    transition: filter .2s ease, border-color .2s ease;
+}
+
+.modal-actions .btn:hover {
+    filter: brightness(1.08);
+}
+
+.modal-actions .btn.ghost {
+    border-color: var(--border);
+    background: transparent;
+    color: var(--primary-text);
+}
+
+.modal-actions .btn.ghost:hover {
+    border-color: var(--primary-color);
+}
+
+@media (max-width: 480px) {
+    .modal-box {
+        padding: 22px 18px;
+        border-radius: 16px;
+    }
+
+    .modal-actions .btn {
+        flex: 1 1 0;
+        min-width: 0;
+        padding: 10px 8px;
+    }
+}
+
+@keyframes modalOverlayIn {
+    from { opacity: 0; }
+    to   { opacity: 1; }
+}
+
+@keyframes modalBoxIn {
+    from { opacity: 0; transform: translateY(10px) scale(0.98); }
+    to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .modal-overlay,
+    .modal-box {
+        animation: none;
+    }
+
+    .modal-actions .btn {
+        transition: none;
+    }
+}
+
 /* ============ RESPONSIVE ============ */
 @media (max-width: 1050px) {
     .checkout-layout {

@@ -1,11 +1,12 @@
-
 import { supabase } from '../connection.js';
 import { h } from '../admin/ui.js';
+import { confirmDialog, reviewDialog, closeDialog } from './wk-dialogs.js';
 
 /*
  * Workers page.
  * All styling lives in css/farm-manager/workers.css (classes prefixed "wk-").
  * This file only builds markup: no <style> element, no inline styles.
+ * Confirmations use the custom dialogs in wk-dialogs.js (no native alert/confirm/prompt).
  */
 
 const STAFF_ROLES = {
@@ -122,6 +123,7 @@ function stopReplenishmentRealtime() {
 
 /** Called by main.js when the route changes. */
 export function cleanup() {
+    closeDialog();
     closeRequestModal();
     stopReplenishmentRealtime();
 }
@@ -304,18 +306,24 @@ export async function render(root, ctx) {
        REQUEST REVIEW
        ============================================================ */
 
-
     async function reviewRequest(request, decision, buttons, feedback) {
-        if (
-            !window.confirm(
-                `Are you sure you want to ${decision === 'approved' ? 'approve' : 'reject'} this replenishment request?`
-            )
-        ) {
-            return;
-        }
+        const approving = decision === 'approved';
+        const unit = request.tool_unit || '';
 
-        const reviewNote = window.prompt('Review note (optional):', '');
+        // One dialog: confirmation + optional review note.
+        const reviewNote = await reviewDialog({
+            title: approving
+                ? 'Approve this request?'
+                : 'Reject this request?',
+            message:
+                `${request.tool_name || 'This item'}: ` +
+                `${request.requested_quantity} ${unit}`.trim() +
+                ` requested by ${request.requester_name || 'the Warehouse Officer'}.`,
+            confirmText: approving ? 'Approve' : 'Reject',
+            tone: approving ? 'approve' : 'reject'
+        });
 
+        // null = cancelled; '' = confirmed without a note.
         if (reviewNote === null) return;
 
         buttons.forEach((button) => {
@@ -330,7 +338,7 @@ export async function render(root, ctx) {
                 {
                     p_request_id: request.request_id,
                     p_decision: decision,
-                    p_review_note: reviewNote.trim() || null
+                    p_review_note: reviewNote || null
                 }
             );
 
@@ -339,7 +347,7 @@ export async function render(root, ctx) {
             await loadRequests();
             renderStaff();
 
-            if (decision === 'approved') {
+            if (approving) {
                 closeRequestModal();
 
                 // Open Browse Products with the approved request ID.
@@ -363,11 +371,16 @@ export async function render(root, ctx) {
         }
     }
 
-
     async function hideRequest(request, button, feedback) {
-        if (!window.confirm('Hide this resolved request from your list?')) {
-            return;
-        }
+        const confirmed = await confirmDialog(
+            'This resolved request will be removed from your list.',
+            {
+                title: 'Hide this request?',
+                confirmText: 'Hide'
+            }
+        );
+
+        if (!confirmed) return;
 
         button.disabled = true;
         button.textContent = 'Hiding...';

@@ -1,4 +1,3 @@
-
 import { supabase } from '../connection.js';
 import {
   buyerReady,
@@ -152,6 +151,63 @@ function hideError() {
 
   el.checkoutError.hidden = true;
   el.checkoutError.textContent = '';
+}
+
+/* =========================================================
+   CONFIRM MODAL
+========================================================= */
+
+function confirmModal({
+  title,
+  message,
+  confirmText = 'Confirm',
+  cancelText = 'Cancel',
+}) {
+  return new Promise((resolve) => {
+    const previouslyFocused = document.activeElement;
+
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay';
+    overlay.innerHTML = `
+      <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
+        <h3 id="confirm-modal-title"></h3>
+        <p class="modal-message"></p>
+        <div class="modal-actions">
+          <button type="button" class="btn ghost" data-action="cancel"></button>
+          <button type="button" class="btn" data-action="confirm"></button>
+        </div>
+      </div>
+    `;
+
+    const cancelBtn = overlay.querySelector('[data-action="cancel"]');
+    const confirmBtn = overlay.querySelector('[data-action="confirm"]');
+
+    overlay.querySelector('h3').textContent = title;
+    overlay.querySelector('.modal-message').textContent = message;
+    cancelBtn.textContent = cancelText;
+    confirmBtn.textContent = confirmText;
+
+    const close = (result) => {
+      document.removeEventListener('keydown', onKey);
+      overlay.remove();
+      previouslyFocused?.focus?.();
+      resolve(result);
+    };
+
+    const onKey = (e) => {
+      if (e.key === 'Escape') close(false);
+    };
+
+    cancelBtn.addEventListener('click', () => close(false));
+    confirmBtn.addEventListener('click', () => close(true));
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) close(false);
+    });
+
+    document.addEventListener('keydown', onKey);
+    document.body.append(overlay);
+    confirmBtn.focus();
+  });
 }
 
 /* =========================================================
@@ -541,13 +597,21 @@ async function placeOrder() {
     return;
   }
 
-  const confirmed = window.confirm(
-    'Are you sure you want to place your orders? Products from different farms will be placed as separate orders. Your available quantities will be checked again and reserved.'
-  );
-
-  if (!confirmed) return;
-
+  // Set before opening the modal so it cannot open twice.
   state.isCheckingOut = true;
+
+  const confirmed = await confirmModal({
+    title: 'Place your order?',
+    message:
+      'Products from different farms will be placed as separate orders.\n\n' +
+      'Your available quantities will be checked again and reserved.',
+    confirmText: 'Place Order',
+  });
+
+  if (!confirmed) {
+    state.isCheckingOut = false;
+    return;
+  }
 
   const originalText = el.placeOrderBtn.textContent;
 
@@ -586,7 +650,10 @@ async function placeOrder() {
       'success'
     );
 
-    window.location.href = 'buyer-orders.html';
+    // Short delay so the success toast is visible.
+    window.setTimeout(() => {
+      window.location.href = 'buyer-orders.html';
+    }, 1500);
 
   } catch (error) {
     console.error('Place Order failed:', {
@@ -596,21 +663,20 @@ async function placeOrder() {
       code: error?.code,
     });
 
-    showError(
+    const failureMessage =
       error?.message ||
-      'Unable to place your orders. Please review your cart and try again.'
-    );
+      'Unable to place your orders. Please review your cart and try again.';
 
-    showToast(
-      error?.message || 'Unable to place your orders.',
-      'error'
-    );
+    showToast(failureMessage, 'error');
 
     state.isCheckingOut = false;
     el.placeOrderBtn.disabled = false;
     el.placeOrderBtn.textContent = originalText;
 
     await loadCheckoutItems();
+
+    // Shown after reloading, because loading clears the error box.
+    showError(failureMessage);
   }
 }
 

@@ -1714,6 +1714,187 @@ body.wo-modal-open {
     backdrop-filter: none;
 }
 
+/* =========================================================
+   WAREHOUSE OFFICER - DIALOGS (alert / confirm) + MODAL THEME
+   Add this at the END of the inventory stylesheet.
+
+   Why it is needed: showAlert() / showConfirm() inject their own
+   <style> with fixed colors (white box, blue buttons), so they
+   ignored the shell theme. These rules use the same tokens as the
+   rest of the app (--surface-card, --primary-text, --border,
+   --primary-color, --success, --warning, --error), so light and
+   dark mode both work. Selectors start with .wo-dialog-overlay so
+   they win over the injected styles without touching the JS.
+========================================================= */
+
+/* ---------- Overlay ---------- */
+.wo-dialog-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 100000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: rgb(20 18 16 / 55%);
+    -webkit-backdrop-filter: blur(5px);
+    backdrop-filter: blur(5px);
+    font-family: "Poppins", sans-serif;
+    animation: wo-modal-fade 0.18s ease-out;
+}
+
+.wo-dialog-overlay *,
+.wo-dialog-overlay *::before,
+.wo-dialog-overlay *::after {
+    box-sizing: border-box;
+}
+
+/* ---------- Box ---------- */
+.wo-dialog-overlay .wo-dialog {
+    --wo-dialog-accent: var(--primary-color);
+
+    width: 100%;
+    max-width: 26rem;
+    padding: 28px;
+    border: 1px solid var(--border);
+    border-top: 5px solid var(--wo-dialog-accent);
+    border-radius: 20px;
+    background: var(--surface-card);
+    color: var(--primary-text);
+    box-shadow: 0 24px 80px rgb(0 0 0 / 22%);
+    animation: wo-modal-in 0.22s ease-out;
+}
+
+.wo-dialog-overlay .wo-dialog.success { --wo-dialog-accent: var(--success); }
+.wo-dialog-overlay .wo-dialog.warning { --wo-dialog-accent: var(--warning); }
+.wo-dialog-overlay .wo-dialog.error,
+.wo-dialog-overlay .wo-dialog.danger { --wo-dialog-accent: var(--error); }
+
+.wo-dialog-overlay .wo-dialog-title {
+    margin: 0 0 10px;
+    font-family: "Outfit", sans-serif;
+    font-size: 1.25rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--primary-text);
+}
+
+.wo-dialog-overlay .wo-dialog-message {
+    margin: 0 0 24px;
+    font-size: var(--fs-sm, 0.9rem);
+    line-height: 1.65;
+    color: var(--secondary-text);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.wo-dialog-overlay .wo-dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+}
+
+/* ---------- Buttons ---------- */
+.wo-dialog-overlay .wo-dialog-btn {
+    min-height: 42px;
+    padding: 8px 18px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius, 10px);
+    background: var(--surface-card);
+    color: var(--primary-text);
+    font-family: inherit;
+    font-size: var(--fs-sm, 0.9rem);
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.25s ease, border-color 0.25s ease,
+        color 0.25s ease, transform 0.2s ease;
+}
+
+.wo-dialog-overlay .wo-dialog-btn:hover {
+    border-color: var(--primary-color);
+    background: color-mix(in srgb, var(--primary-color) 8%, var(--surface-card));
+}
+
+.wo-dialog-overlay .wo-dialog-btn:active {
+    transform: scale(0.98);
+}
+
+.wo-dialog-overlay .wo-dialog-btn:focus-visible {
+    outline: 2px solid var(--primary-color);
+    outline-offset: 2px;
+}
+
+.wo-dialog-overlay .wo-dialog-btn.primary {
+    border-color: transparent;
+    background: var(--primary-color);
+    color: #fff;
+}
+
+.wo-dialog-overlay .wo-dialog-btn.primary:hover {
+    border-color: transparent;
+    background: var(--primary-hover);
+}
+
+.wo-dialog-overlay .wo-dialog-btn.danger {
+    border-color: var(--error);
+    background: var(--error);
+    color: #fff;
+}
+
+.wo-dialog-overlay .wo-dialog-btn.danger:hover {
+    border-color: var(--error);
+    background: color-mix(in srgb, var(--error) 85%, #000);
+}
+
+/* ---------- Dark mode (dialogs + the add/edit form modal) ---------- */
+:root[data-theme="dark"] .wo-dialog-overlay,
+:root[data-theme="dark"] .wo-modal-overlay {
+    background: rgb(0 0 0 / 70%);
+}
+
+:root[data-theme="dark"] .wo-dialog-overlay .wo-dialog,
+:root[data-theme="dark"] .wo-modal {
+    background: var(--surface-card);
+    border-color: var(--border);
+    box-shadow: 0 24px 80px rgb(0 0 0 / 60%);
+}
+
+:root[data-theme="dark"] .wo-dialog-overlay .wo-dialog {
+    border-top-color: var(--wo-dialog-accent);
+    color-scheme: dark;
+}
+
+/* ---------- Same corner radius / look for the form modal ---------- */
+.wo-modal {
+    border-radius: 20px;
+}
+
+/* ---------- Phone ---------- */
+@media (max-width: 480px) {
+    .wo-dialog-overlay .wo-dialog {
+        padding: 22px 18px;
+        border-radius: 16px;
+    }
+
+    .wo-dialog-overlay .wo-dialog-actions {
+        gap: 8px;
+    }
+
+    .wo-dialog-overlay .wo-dialog-btn {
+        flex: 1 1 0;
+        min-width: 0;
+        padding: 10px 8px;
+        font-size: var(--fs-xs, 0.8rem);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .wo-dialog-overlay,
+    .wo-dialog-overlay .wo-dialog {
+        animation: none;
+    }
+}
+
 @media (max-width: 600px) {
     .wo-card-front .wo-inventory-card-body {
         padding: var(--space-xs, 8px) var(--space-sm, 12px);

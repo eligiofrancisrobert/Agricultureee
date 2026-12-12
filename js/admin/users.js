@@ -1,3 +1,4 @@
+
 import {
     h, table, badge, person, select, fmtDate, toast, pageHead, ROLE
 } from './ui.js';
@@ -23,6 +24,153 @@ const HEADINGS = {
     deleted: ['Deleted users', 'Soft-deleted accounts that can still be restored.']
 };
 
+// --- Confirm modal -----------------------------------------------------------
+
+const confirmModal = ({
+    title,
+    message,
+    confirmText = 'Confirm',
+    cancelText = 'Cancel',
+    danger = false
+}) => new Promise((resolve) => {
+    const previouslyFocused = document.activeElement;
+
+    const close = (result) => {
+        document.removeEventListener('keydown', onKey);
+        overlay.remove();
+        previouslyFocused?.focus?.();
+        resolve(result);
+    };
+
+    const onKey = (e) => {
+        if (e.key === 'Escape') close(false);
+    };
+
+    const confirmBtn = h('button', {
+        class: danger ? 'btn danger' : 'btn',
+        type: 'button',
+        onclick: () => close(true)
+    }, confirmText);
+
+    const overlay = h('div', {
+        class: 'modal-overlay',
+        onclick: (e) => {
+            if (e.target === overlay) close(false);
+        }
+    },
+        h('div', {
+            class: 'modal-box',
+            role: 'dialog',
+            'aria-modal': 'true',
+            'aria-labelledby': 'confirm-modal-title'
+        },
+            h('h3', { id: 'confirm-modal-title' }, title),
+            h('p', { class: 'modal-message' }, message),
+            h('div', { class: 'modal-actions' },
+                h('button', {
+                    class: 'btn ghost',
+                    type: 'button',
+                    onclick: () => close(false)
+                }, cancelText),
+                confirmBtn
+            )
+        )
+    );
+
+    document.addEventListener('keydown', onKey);
+    document.body.append(overlay);
+    confirmBtn.focus();
+});
+
+// --- Rejection reason modal --------------------------------------------------
+
+const rejectionReasonModal = (user) => new Promise((resolve) => {
+    const previouslyFocused = document.activeElement;
+
+    const reasonInput = h('textarea', {
+        class: 'form-control',
+        rows: '4',
+        placeholder: 'Enter the reason for rejecting this application...',
+        maxlength: '1000',
+        required: true,
+        'aria-label': 'Rejection reason'
+    });
+
+    const errorMessage = h('p', {
+        class: 'msg error',
+        hidden: true
+    }, 'Please provide a rejection reason.');
+
+    const cancelBtn = h('button', {
+        class: 'btn ghost',
+        type: 'button',
+        onclick: () => close(null)
+    }, 'Cancel');
+
+    const rejectBtn = h('button', {
+        class: 'btn danger',
+        type: 'button',
+        onclick: () => {
+            const reason = reasonInput.value.trim();
+
+            if (!reason) {
+                errorMessage.hidden = false;
+                reasonInput.focus();
+                return;
+            }
+
+            close(reason);
+        }
+    }, 'Reject Application');
+
+    const close = (result) => {
+        document.removeEventListener('keydown', onKey);
+        overlay.remove();
+        previouslyFocused?.focus?.();
+        resolve(result);
+    };
+
+    const onKey = (e) => {
+        if (e.key === 'Escape') close(null);
+
+        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+            rejectBtn.click();
+        }
+    };
+
+    const overlay = h('div', {
+        class: 'modal-overlay',
+        onclick: (e) => {
+            if (e.target === overlay) close(null);
+        }
+    },
+        h('div', {
+            class: 'modal-box',
+            role: 'dialog',
+            'aria-modal': 'true',
+            'aria-labelledby': 'rejection-modal-title'
+        },
+            h('h3', { id: 'rejection-modal-title' }, 'Reject Application'),
+            h('p', { class: 'modal-message' },
+                `Provide a reason for rejecting ${user.name || user.email}.`
+            ),
+            reasonInput,
+            errorMessage,
+            h('p', { class: 'modal-message' },
+                'This reason will be included in the rejection notification email.'
+            ),
+            h('div', { class: 'modal-actions' },
+                cancelBtn,
+                rejectBtn
+            )
+        )
+    );
+
+    document.addEventListener('keydown', onKey);
+    document.body.append(overlay);
+    reasonInput.focus();
+});
+
 export async function render(root, ctx) {
     const status = HEADINGS[ctx.sub] !== undefined ? ctx.sub : '';
     const filter = { role: 'all' };
@@ -32,9 +180,23 @@ export async function render(root, ctx) {
 
     const change = async (user, next, doneText) => {
         try {
-            await setUserStatus(user, next);
+            let reason = '';
 
-            toast(`${doneText} ${user.name}`);
+            if (next === 'rejected') {
+                reason = await rejectionReasonModal(user);
+
+                if (reason === null) return;
+            }
+
+            const result = await setUserStatus(user, next, reason);
+
+            if (next === 'rejected' && result?.emailSent === false) {
+                toast(
+                    `${user.name} was rejected, but the notification email could not be sent.`
+                );
+            } else {
+                toast(`${doneText} ${user.name}`);
+            }
 
             await draw();
             ctx.refreshBadge();
@@ -44,14 +206,17 @@ export async function render(root, ctx) {
         }
     };
 
-    // --- Unlock login account ------------------------------------------------
+    // --- Unlock login account -----------------------------------------------
 
     const unlockAccount = async (user) => {
-        const confirmed = window.confirm(
-            `Unlock ${user.name || user.email}?\n\n` +
-            'This will reset failed login attempts and remove the login lockdown.\n\n' +
-            'It will NOT change the account approval, rejection, or suspension status.'
-        );
+        const confirmed = await confirmModal({
+            title: 'Unlock this account?',
+            message:
+                `${user.name || user.email} will be unlocked.\n\n` +
+                'This will reset failed login attempts and remove the login lockdown.\n\n' +
+                'It will NOT change the account approval, rejection, or suspension status.',
+            confirmText: 'Unlock Account'
+        });
 
         if (!confirmed) return;
 
@@ -65,6 +230,61 @@ export async function render(root, ctx) {
         } catch (err) {
             console.error('Account unlock failed:', err);
             toast(err.message || 'Could not unlock this account.');
+        }
+    };
+
+    // --- Soft delete ---------------------------------------------------------
+
+    const softDelete = async (user) => {
+        const confirmed = await confirmModal({
+            title: 'Soft-delete this account?',
+            message:
+                `${user.name || user.email} will be moved to Deleted Users.\n\n` +
+                'The Auth account and historical records will be retained. ' +
+                'You can restore this account later.',
+            confirmText: 'Soft Delete',
+            danger: true
+        });
+
+        if (!confirmed) return;
+
+        try {
+            await softDeleteUser(user.id);
+
+            toast(`${user.name || user.email} was moved to Deleted Users.`);
+
+            await draw();
+            ctx.refreshBadge();
+        } catch (err) {
+            console.error('Soft deletion failed:', err);
+            toast(err.message || 'Could not soft-delete this account.');
+        }
+    };
+
+    // --- Restore account -----------------------------------------------------
+
+    const restoreAccount = async (user) => {
+        const confirmed = await confirmModal({
+            title: 'Restore this account?',
+            message:
+                `${user.name || user.email} will be restored.\n\n` +
+                'This will remove the soft-delete marker and return the account ' +
+                'to Suspended status. The user will not be able to sign in.',
+            confirmText: 'Restore Account'
+        });
+
+        if (!confirmed) return;
+
+        try {
+            await restoreUser(user.id);
+
+            toast(`${user.name || user.email} was restored as a suspended account.`);
+
+            await draw();
+            ctx.refreshBadge();
+        } catch (err) {
+            console.error('Account restoration failed:', err);
+            toast(err.message || 'Could not restore this account.');
         }
     };
 
@@ -143,58 +363,6 @@ export async function render(root, ctx) {
         ].filter(Boolean);
     };
 
-    // --- Soft delete ---------------------------------------------------------
-
-    const softDelete = async (user) => {
-        const confirmed = window.confirm(
-            `Soft-delete ${user.name || user.email}?\n\n` +
-            'This will move the suspended account to Deleted Users. ' +
-            'The Auth account and historical records will be retained.'
-        );
-
-        if (!confirmed) return;
-
-        try {
-            await softDeleteUser(user.id);
-
-            toast(
-                `${user.name || user.email} was moved to Deleted Users.`
-            );
-
-            await draw();
-            ctx.refreshBadge();
-        } catch (err) {
-            console.error('Soft deletion failed:', err);
-            toast(err.message || 'Could not soft-delete this account.');
-        }
-    };
-
-    // --- Restore account -----------------------------------------------------
-
-    const restoreAccount = async (user) => {
-        const confirmed = window.confirm(
-            `Restore ${user.name || user.email}?\n\n` +
-            'This will remove the soft-delete marker and return the account ' +
-            'to Suspended status. The user will not be able to sign in.'
-        );
-
-        if (!confirmed) return;
-
-        try {
-            await restoreUser(user.id);
-
-            toast(
-                `${user.name || user.email} was restored as a suspended account.`
-            );
-
-            await draw();
-            ctx.refreshBadge();
-        } catch (err) {
-            console.error('Account restoration failed:', err);
-            toast(err.message || 'Could not restore this account.');
-        }
-    };
-
     // --- Render table --------------------------------------------------------
 
     const draw = async () => {
@@ -210,10 +378,7 @@ export async function render(root, ctx) {
                 : await listLoginSecurityAccounts();
 
             const securityByUserId = new Map(
-                securityAccounts.map((account) => [
-                    account.user_id,
-                    account
-                ])
+                securityAccounts.map((account) => [account.user_id, account])
             );
 
             const usersWithSecurity = source.map((user) => {
@@ -315,9 +480,7 @@ export async function render(root, ctx) {
             ],
             status,
             (value) => {
-                location.hash = value
-                    ? `users/${value}`
-                    : 'users';
+                location.hash = value ? `users/${value}` : 'users';
             },
             'Account status'
         )
@@ -330,11 +493,7 @@ export async function render(root, ctx) {
             'section',
             { class: 'card' },
 
-            h(
-                'div',
-                { class: 'toolbar' },
-                ...toolbar
-            ),
+            h('div', { class: 'toolbar' }, ...toolbar),
 
             holder
         )

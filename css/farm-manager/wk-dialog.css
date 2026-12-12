@@ -1,0 +1,161 @@
+/* =========================================================
+   WORKERS PAGE - DIALOGS (confirm / review note)
+   Add at the END of css/farm-manager/workers.css.
+   Uses the shell theme tokens, so dark mode works automatically.
+   Buttons reuse .wk-btn, .wk-btn--approve, .wk-btn--reject
+   and .wk-btn--ghost that already exist in workers.css.
+========================================================= */
+
+.wk-dialog-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 10000; /* above the request modal */
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: rgb(20 18 16 / 55%);
+    -webkit-backdrop-filter: blur(5px);
+    backdrop-filter: blur(5px);
+    font-family: "Poppins", sans-serif;
+    animation: wk-dialog-fade 0.18s ease-out;
+}
+
+.wk-dialog-overlay *,
+.wk-dialog-overlay *::before,
+.wk-dialog-overlay *::after {
+    box-sizing: border-box;
+}
+
+.wk-dialog {
+    --wk-dialog-accent: var(--primary-color);
+
+    width: 100%;
+    max-width: 26rem;
+    padding: 28px;
+    border: 1px solid var(--border);
+    border-top: 5px solid var(--wk-dialog-accent);
+    border-radius: 20px;
+    background: var(--surface-card);
+    color: var(--primary-text);
+    box-shadow: 0 24px 80px rgb(0 0 0 / 22%);
+    animation: wk-dialog-in 0.22s ease-out;
+}
+
+.wk-dialog.is-approve { --wk-dialog-accent: var(--success); }
+.wk-dialog.is-reject  { --wk-dialog-accent: var(--error); }
+
+.wk-dialog-title {
+    margin: 0 0 10px;
+    font-family: "Outfit", sans-serif;
+    font-size: 1.25rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--primary-text);
+}
+
+.wk-dialog-message {
+    margin: 0 0 20px;
+    font-size: var(--fs-sm, 0.9rem);
+    line-height: 1.65;
+    color: var(--secondary-text);
+    overflow-wrap: anywhere;
+}
+
+.wk-dialog-field {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0 0 24px;
+    font-size: var(--fs-sm, 0.9rem);
+    font-weight: 500;
+    color: var(--primary-text);
+}
+
+.wk-dialog-note {
+    width: 100%;
+    min-height: 90px;
+    padding: 12px 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius, 10px);
+    background: var(--surface-card);
+    color: var(--primary-text);
+    font-family: inherit;
+    font-size: var(--fs-sm, 0.9rem);
+    line-height: 1.5;
+    resize: vertical;
+    outline: none;
+    transition: border-color 0.3s ease, box-shadow 0.3s ease;
+}
+
+.wk-dialog-note::placeholder {
+    color: var(--secondary-text);
+    opacity: 0.7;
+}
+
+.wk-dialog-note:focus {
+    border-color: var(--primary-color);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary-color) 20%, transparent);
+}
+
+.wk-dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+}
+
+.wk-dialog-actions .wk-btn {
+    min-height: 42px;
+    padding: 8px 18px;
+}
+
+/* ---------- Dark mode ---------- */
+:root[data-theme="dark"] .wk-dialog-overlay {
+    background: rgb(0 0 0 / 70%);
+}
+
+:root[data-theme="dark"] .wk-dialog {
+    box-shadow: 0 24px 80px rgb(0 0 0 / 60%);
+    color-scheme: dark;
+}
+
+/* ---------- Phone ---------- */
+@media (max-width: 480px) {
+    .wk-dialog {
+        padding: 22px 18px;
+        border-radius: 16px;
+    }
+
+    .wk-dialog-actions {
+        gap: 8px;
+    }
+
+    .wk-dialog-actions .wk-btn {
+        flex: 1 1 0;
+        min-width: 0;
+        padding: 10px 8px;
+    }
+}
+
+@keyframes wk-dialog-fade {
+    from { opacity: 0; }
+    to   { opacity: 1; }
+}
+
+@keyframes wk-dialog-in {
+    from {
+        opacity: 0;
+        transform: translateY(10px) scale(0.98);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .wk-dialog-overlay,
+    .wk-dialog {
+        animation: none;
+    }
+}

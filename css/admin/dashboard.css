@@ -1,0 +1,165 @@
+/* ==========================================================
+   Dashboard page
+   Load AFTER admin-dash.css.
+   Picture path: put queue-bg.svg in /assets/ (same folder as
+   logo.png). The url() below is relative to css/admin/.
+   ========================================================== */
+
+/* ---------- Spacing between page head and sections ----------
+   The page is rendered inside <div id="view">, not directly in
+   .main, so .main's gap never reached these sections. */
+#view {
+    display: flex;
+    flex-direction: column;
+    gap: clamp(24px, 3vw, 36px);
+    min-width: 0;
+}
+
+#view>* {
+    min-width: 0;
+}
+
+/* ---------- Spacing between sections ---------- */
+.dash-grid {
+    display: grid;
+    gap: clamp(24px, 3vw, 36px);
+    align-items: stretch; /* hero and Users overview end at the same height */
+}
+
+.dash-grid.grid-top {
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+}
+
+.dash-grid.grid-bottom {
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+}
+
+/* One gap value controls the spacing inside every card,
+   so heading / tabs / tiles / chart no longer rely on
+   scattered margin-bottom values. */
+.dash-card {
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+    padding: clamp(22px, 2.8vw, 34px);
+}
+
+.dash-card>h2,
+.dash-card>.card-head,
+.dash-card>.tabs,
+.dash-card>.tiles {
+    margin: 0;
+}
+
+.dash-card .donut-row {
+    gap: 32px;
+}
+
+.dash-card .legend {
+    gap: 18px;
+}
+
+.dash-card .bars li {
+    padding: 16px 0;
+}
+
+.dash-card .bars li:first-child {
+    padding-top: 4px;
+}
+
+/* ---------- Applications queue (picture) ---------- */
+.hero {
+    isolation: isolate;
+    min-height: 360px;
+    padding: clamp(16px, 2vw, 24px);
+    background: #f3e2c4 url('../../assets/ariaal.jpg') center / cover no-repeat;
+}
+
+/* soft shade at the bottom so the card always reads well on the picture */
+.hero::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: linear-gradient(to top, rgb(0 0 0 / 28%), transparent 55%);
+}
+
+.hero-card {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    padding: clamp(18px, 2.2vw, 26px);
+    border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+    background: color-mix(in srgb, var(--card) 94%, transparent);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    box-shadow: 0 10px 30px rgb(0 0 0 / 18%);
+}
+
+.hero-card .hero-head {
+    margin: 0;
+}
+
+/* ---------- Dark mode ---------- */
+:root[data-theme="dark"] .hero {
+    background-color: #1c1a17;
+}
+
+:root[data-theme="dark"] .hero::before {
+    background:
+        rgb(0 0 0 / 38%),
+        linear-gradient(to top, rgb(0 0 0 / 35%), transparent 55%);
+}
+
+:root[data-theme="dark"] .hero-card {
+    background: color-mix(in srgb, var(--card) 92%, transparent);
+    box-shadow: 0 10px 30px rgb(0 0 0 / 45%);
+}
+
+/* ---------- Tablet / phone ---------- */
+@media (max-width: 1200px) {
+
+    .dash-grid.grid-top,
+    .dash-grid.grid-bottom {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .hero {
+        min-height: 320px;
+    }
+}
+
+@media (max-width: 560px) {
+    .dash-grid {
+        gap: 22px;
+    }
+
+    .dash-card {
+        gap: 18px;
+        padding: 20px 16px;
+    }
+
+    .dash-card .donut-row {
+        gap: 22px;
+    }
+
+    .hero {
+        min-height: 280px;
+        padding: 12px;
+    }
+
+    .hero-card {
+        gap: 14px;
+        padding: 16px;
+    }
+}
+
+/* ---------- Dark mode: orange glow on cards ---------- */
+:root[data-theme="dark"] .dash-card,
+:root[data-theme="dark"] .hero-card {
+    border-color: color-mix(in srgb, var(--primary-color) 45%, var(--border));
+    box-shadow:
+        0 0 0 1px color-mix(in srgb, var(--primary-color) 16%, transparent),
+        0 0 22px color-mix(in srgb, var(--primary-color) 22%, transparent),
+        0 0 60px color-mix(in srgb, var(--primary-color) 10%, transparent);
+}

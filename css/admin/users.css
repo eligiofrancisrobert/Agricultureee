@@ -1,0 +1,121 @@
+/* ===== Confirm modal =====
+   Uses the same design tokens as admin.css (--card, --text, --muted,
+   --border, --mint, --r), so it follows the theme automatically:
+   light mode = light modal, dark mode = dark modal.
+   Load this AFTER admin.css. */
+
+.modal-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 10000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: rgb(20 18 16 / 55%);
+    backdrop-filter: blur(5px);
+    animation: modalOverlayIn 180ms ease-out;
+}
+
+.modal-box {
+    width: min(100%, 440px);
+    max-height: 90dvh;
+    padding: 28px;
+    overflow-y: auto;
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    background: var(--card);
+    color: var(--text);
+    box-shadow: 0 24px 80px rgb(0 0 0 / 22%);
+    animation: modalBoxIn 220ms ease-out;
+}
+
+.modal-box h3 {
+    margin: 0 0 10px;
+    font-size: 1.25rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--text);
+}
+
+.modal-message {
+    margin: 0 0 24px;
+    color: var(--muted);
+    font-size: 0.92rem;
+    line-height: 1.65;
+    white-space: pre-line; /* makes \n line breaks work */
+    overflow-wrap: anywhere;
+}
+
+.modal-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+}
+
+.modal-actions .btn {
+    min-height: 42px;
+    padding: 8px 18px;
+}
+
+/* ---------- Dark theme ---------- */
+:root[data-theme="dark"] .modal-overlay {
+    background: rgb(0 0 0 / 70%);
+}
+
+:root[data-theme="dark"] .modal-box {
+    background: var(--card);
+    border-color: var(--border);
+    box-shadow: 0 24px 80px rgb(0 0 0 / 60%);
+}
+
+:root[data-theme="dark"] .modal-box h3 {
+    color: var(--primary-text);
+}
+
+:root[data-theme="dark"] .modal-message {
+    color: var(--secondary-text);
+}
+
+/* ---------- Phone ---------- */
+@media (max-width: 480px) {
+    .modal-box {
+        padding: 22px 18px;
+        border-radius: 16px;
+    }
+
+    .modal-actions {
+        gap: 8px;
+    }
+
+    .modal-actions .btn {
+        flex: 1 1 0;
+        min-width: 0;
+        padding: 10px 8px;
+        font-size: 0.82rem;
+    }
+}
+
+/* ---------- Animations ---------- */
+@keyframes modalOverlayIn {
+    from { opacity: 0; }
+    to   { opacity: 1; }
+}
+
+@keyframes modalBoxIn {
+    from {
+        opacity: 0;
+        transform: translateY(10px) scale(0.98);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .modal-overlay,
+    .modal-box {
+        animation: none;
+    }
+}

@@ -1,4 +1,3 @@
-
 import { supabase } from "../connection.js";
 
 // ---------- THEME ----------
@@ -316,6 +315,51 @@ export async function initializeFarmerPermissions() {
     }
 }
 
+// ---------- NOTICE MODAL ----------
+
+function noticeModal(title, message) {
+    // Prevent stacked modals.
+    if (document.querySelector(".modal-overlay")) return;
+
+    const previouslyFocused = document.activeElement;
+
+    const overlay = document.createElement("div");
+    overlay.className = "modal-overlay";
+    overlay.innerHTML = `
+        <div class="modal-box" role="alertdialog" aria-modal="true" aria-labelledby="notice-modal-title">
+            <h3 id="notice-modal-title"></h3>
+            <p class="modal-message"></p>
+            <div class="modal-actions">
+                <button type="button" class="btn">OK</button>
+            </div>
+        </div>
+    `;
+
+    overlay.querySelector("h3").textContent = title;
+    overlay.querySelector(".modal-message").textContent = message;
+
+    const okButton = overlay.querySelector("button");
+
+    const close = () => {
+        document.removeEventListener("keydown", onKey);
+        overlay.remove();
+        previouslyFocused?.focus?.();
+    };
+
+    const onKey = event => {
+        if (event.key === "Escape") close();
+    };
+
+    okButton.addEventListener("click", close);
+    overlay.addEventListener("click", event => {
+        if (event.target === overlay) close();
+    });
+
+    document.addEventListener("keydown", onKey);
+    document.body.append(overlay);
+    okButton.focus();
+}
+
 // ---------- LOGOUT ----------
 
 async function logout() {
@@ -337,7 +381,7 @@ async function logout() {
         logoutButton.disabled = false;
         logoutButton.innerHTML = logoutDefaultHTML;
 
-        alert("Unable to log out. Please try again.");
+        noticeModal("Logout failed", "Unable to log out. Please try again.");
     }
 }
 
@@ -348,7 +392,7 @@ logoutButton?.addEventListener("click", logout);
 document.querySelectorAll("[data-coming-soon]").forEach(link => {
     link.addEventListener("click", event => {
         event.preventDefault();
-        alert("This feature is not yet available.");
+        noticeModal("Coming Soon", "This feature is not yet available.");
     });
 });
 

@@ -1,3 +1,45 @@
+function noticeModal(title, message) {
+    // Prevent stacked notices. The invoice modal also uses .modal-overlay.
+    if (document.querySelector(".notice-modal")) return;
+
+    const previouslyFocused = document.activeElement;
+
+    const overlay = document.createElement("div");
+    overlay.className = "modal-overlay notice-modal";
+    overlay.innerHTML = `
+        <div class="modal-box" role="alertdialog" aria-modal="true" aria-labelledby="notice-modal-title">
+            <h3 id="notice-modal-title"></h3>
+            <p class="modal-message"></p>
+            <div class="modal-actions">
+                <button type="button" class="btn">OK</button>
+            </div>
+        </div>
+    `;
+
+    overlay.querySelector("h3").textContent = title;
+    overlay.querySelector(".modal-message").textContent = message;
+
+    const okButton = overlay.querySelector("button");
+
+    const close = () => {
+        document.removeEventListener("keydown", onKey);
+        overlay.remove();
+        previouslyFocused?.focus?.();
+    };
+
+    const onKey = event => {
+        if (event.key === "Escape") close();
+    };
+
+    okButton.addEventListener("click", close);
+    overlay.addEventListener("click", event => {
+        if (event.target === overlay) close();
+    });
+
+    document.addEventListener("keydown", onKey);
+    document.body.append(overlay);
+    okButton.focus();
+}
 
 export async function render({
     supabase,
@@ -315,7 +357,14 @@ export async function render({
                     await showInvoiceDetails(button.dataset.id);
                 } catch (error) {
                     console.error("Invoice details error:", error);
-                    alert(error.message);
+
+                    // Close the details modal so it is not stuck on "Loading".
+                    modal.hidden = true;
+
+                    noticeModal(
+                        "Unable to load invoice",
+                        error.message || "Please try again."
+                    );
                 }
             });
         });
