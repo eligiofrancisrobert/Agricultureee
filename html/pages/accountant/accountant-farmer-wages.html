@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate">
+  <title>Farmer Wages | Tanikala</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link
+    href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600&family=Poppins:wght@400;500;600;700&display=swap"
+    rel="stylesheet">
+
+  <link rel="stylesheet" href="../../../css/feature/style.css">
+  <link rel="stylesheet" href="../../../css/accountant/sidebar.css">
+  <link rel="stylesheet" href="../../../css/accountant/accountant.css">
+  <link rel="stylesheet" href="../../../css/accountant/table-cards.css">
+  <link rel="stylesheet" href="../../../css/accountant/farmer-wages.css">
+
+  <script>
+    try {
+      document.documentElement.dataset.theme =
+        localStorage.getItem("theme") ||
+        localStorage.getItem("tanikala-theme") ||
+        "light";
+    } catch { }
+  </script>
+</head>
+
+<body>
+  <div class="app-layout">
+    <aside class="sidebar">
+      <div class="logo">
+        <h1>T<span>ani</span>kala</h1>
+        <img src="../../../assets/logo.png" alt="Tanikala Logo" class="logo-image">
+      </div>
+
+      <nav class="navigation" aria-label="Accountant navigation">
+        <a href="accountant-dashboard.html" class="nav-link">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="9" />
+            <rect x="14" y="3" width="7" height="5" />
+            <rect x="14" y="12" width="7" height="9" />
+            <rect x="3" y="16" width="7" height="5" />
+          </svg>
+          Dashboard
+        </a>
+
+        <a href="accountant-farmer-wages.html" class="nav-link active" aria-current="page">
+          <span class="nav-icon">
+            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none"
+              stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="6" width="20" height="12" rx="2" />
+              <circle cx="12" cy="12" r="3" />
+              <path d="M6 12h.01M18 12h.01" />
+            </svg>
+          </span>
+          <span>Farmer Wages</span>
+        </a>
+        
+        <a href="accountant-produce.html" class="nav-link">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 22V12" />
+            <path d="M12 12C5 12 3 8 3 4c6 0 9 3 9 8" />
+            <path d="M12 15c0-5 3-8 9-8 0 5-3 8-9 8" />
+          </svg>
+          Produce Records
+        </a>
+
+        <a href="accountant-sales.html" class="nav-link">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 3v18h18" />
+            <path d="M7 15l4-4 3 3 5-6" />
+          </svg>
+          Sales Records
+        </a>
+
+        <a href="accountant-payment-history.html" class="nav-link">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+            <path d="M3 3v5h5" />
+            <path d="M12 7v5l3 2" />
+          </svg>
+          Payment History
+        </a>
+
+        <a href="accountant-reports.html" class="nav-link">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 3v18h18" />
+            <path d="M7 15l4-4 3 3 5-6" />
+          </svg>
+          Reports
+        </a>
+
+        <a href="accountant-settings.html" class="nav-link">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="8" r="4" />
+            <path d="M4 21c0-4 4-6 8-6s8 2 8 6" />
+          </svg>
+          Settings
+        </a>
+      </nav>
+
+      <div class="sidebar-bottom">
+        <button type="button" class="logout-button" id="logoutBtn">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+            <path d="M16 17l5-5-5-5" />
+            <path d="M21 12H9" />
+          </svg>
+          Log out
+        </button>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <div>
+          <h2>Farmer Wages</h2>
+        </div>
+
+        <div class="topbar-right">
+          <div class="chip">
+            <span id="todayLabel"></span>
+            <button type="button" class="icon-btn" id="themeToggle" aria-label="Toggle theme">
+              <svg class="icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
+              </svg>
+              <svg class="icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="4" />
+                <path
+                  d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+              </svg>
+            </button>
+          </div>
+
+          <div class="profile">
+            <div class="avatar" id="userInitial">A</div>
+            <div>
+              <p id="userName">Accountant</p>
+              <span>Accountant</span>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <section class="welcome-section">
+        <div>
+          <p class="welcome-label">PAYROLL MANAGEMENT</p>
+          <h1>Farmer Wage Management</h1>
+          <p>Record workdays, calculate monthly earnings, and monitor farmer wage payments.</p>
+        </div>
+        <div class="welcome-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24">
+            <rect x="2" y="6" width="20" height="12" rx="2" />
+            <circle cx="12" cy="12" r="3" />
+            <path d="M6 12h.01M18 12h.01" />
+          </svg>
+        </div>
+      </section>
+
+      <div class="loading-state" id="loadingState" role="status">Loading farmer wage records...</div>
+      <div class="error-state" id="errorState" hidden></div>
+
+      <div id="wageContent" hidden>
+        <section class="stat-grid" aria-label="Wage summary">
+          <article class="stat-card">
+            <p class="detail-label">Total Monthly Earnings</p>
+            <p class="stat-value" id="totalEarnings">₱0.00</p>
+          </article>
+          <article class="stat-card">
+            <p class="detail-label">Total Payments Released</p>
+            <p class="stat-value" id="totalPaid">₱0.00</p>
+          </article>
+          <article class="stat-card">
+            <p class="detail-label">Remaining Balance</p>
+            <p class="stat-value" id="totalBalance">₱0.00</p>
+          </article>
+          <article class="stat-card">
+            <p class="detail-label">Farmers with Payroll</p>
+            <p class="stat-value" id="farmerCount">0</p>
+          </article>
+        </section>
+
+        <section class="information-section">
+          <div class="activities-toolbar">
+            <div class="section-heading">
+              <h2>Monthly Payroll</h2>
+              <p>Generate earnings from recorded farmer workdays.</p>
+            </div>
+            <div class="activities-toolbar">
+              <input type="month" class="field-input" id="payrollMonth" aria-label="Payroll month">
+              <button type="button" class="btn-approve" id="generatePayrollBtn" data-permission="farmer_wages.manage">
+                Generate Payroll
+              </button>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Farmer</th>
+                  <th>Workdays</th>
+                  <th>Gross Earnings</th>
+                  <th>Paid</th>
+                  <th>Balance</th>
+                  <th>Status</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="payrollBody"></tbody>
+            </table>
+          </div>
+          <p class="empty-note" id="payrollEmpty" hidden>No payroll records for this month.</p>
+        </section>
+
+        <section class="chart-grid">
+          <article class="information-section">
+            <h2>Record Farmer Workday</h2>
+            <p>Each farmer can have one payable workday record per date.</p>
+
+            <form id="workLogForm">
+              <label class="detail-label" for="workFarmer">Farmer</label>
+              <select class="field-select" id="workFarmer" required></select>
+
+              <label class="detail-label" for="workDate">Work Date</label>
+              <input class="field-input" type="date" id="workDate" required>
+
+              <label class="detail-label" for="workDescription">Work Description</label>
+              <textarea class="field-input" id="workDescription" rows="3"
+                placeholder="Describe the work performed"></textarea>
+
+              <p class="empty-note" id="workRatePreview">Daily rate: Select a farmer and work date.</p>
+
+              <button type="submit" class="btn-approve" data-permission="farmer_wages.manage">
+                Save Workday
+              </button>
+            </form>
+          </article>
+
+          <article class="information-section">
+            <h2>Set Farmer Daily Wage</h2>
+            <p>New rates apply to workdays on or after the effective date.</p>
+
+            <form id="rateForm">
+              <label class="detail-label" for="rateFarmer">Farmer</label>
+              <select class="field-select" id="rateFarmer" required></select>
+
+              <label class="detail-label" for="dailyRate">Daily Wage (₱)</label>
+              <input class="field-input" type="number" id="dailyRate" min="0.01" step="0.01" required
+                placeholder="0.00">
+
+              <label class="detail-label" for="rateEffectiveDate">Effective Date</label>
+              <input class="field-input" type="date" id="rateEffectiveDate" required>
+
+              <button type="submit" class="btn-approve" data-permission="farmer_wages.manage">
+                Save Daily Wage
+              </button>
+            </form>
+          </article>
+        </section>
+
+        <section class="information-section">
+          <div class="activities-toolbar">
+            <div class="section-heading">
+              <h2>Farmer Workday Records</h2>
+              <p>Recorded workdays and their applicable daily rates.</p>
+            </div>
+            <select class="field-select" id="workLogMonth" aria-label="Filter workday month"></select>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Farmer</th>
+                  <th>Work Date</th>
+                  <th>Daily Rate</th>
+                  <th>Description</th>
+                  <th>Recorded At</th>
+                </tr>
+              </thead>
+              <tbody id="workLogBody"></tbody>
+            </table>
+          </div>
+          <p class="empty-note" id="workLogEmpty" hidden>No workday records found.</p>
+        </section>
+
+        <section class="information-section">
+          <div class="section-heading">
+            <h2>Wage Payment History</h2>
+            <p>Payments released to farmers, including partial payments.</p>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Farmer</th>
+                  <th>Amount Received</th>
+                  <th>Payment Date</th>
+                  <th>Received By</th>
+                  <th>Method</th>
+                  <th>Remarks</th>
+                </tr>
+              </thead>
+              <tbody id="paymentBody"></tbody>
+            </table>
+          </div>
+          <p class="empty-note" id="paymentEmpty" hidden>No wage payments recorded yet.</p>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+
+  <dialog id="paymentDialog" class="activity-modal-overlay">
+    <form id="paymentForm" class="information-section">
+      <div class="activities-toolbar">
+        <h2>Release Farmer Wage</h2>
+        <button type="button" class="btn-outline" id="closePaymentDialog">Close</button>
+      </div>
+
+      <input type="hidden" id="paymentPayrollId">
+
+      <p id="paymentFarmerLabel"></p>
+      <p id="paymentBalanceLabel"></p>
+
+      <label class="detail-label" for="paymentAmount">Amount Received (₱)</label>
+      <input class="field-input" type="number" id="paymentAmount" min="0.01" step="0.01" required>
+
+      <label class="detail-label" for="paymentDate">Payment Date</label>
+      <input class="field-input" type="date" id="paymentDate" required>
+
+      <label class="detail-label" for="paymentMethod">Payment Method</label>
+      <select class="field-select" id="paymentMethod">
+        <option value="cash">Cash</option>
+        <option value="gcash">GCash</option>
+        <option value="bank_transfer">Bank Transfer</option>
+        <option value="other">Other</option>
+      </select>
+
+      <label class="detail-label" for="paymentRemarks">Remarks</label>
+      <textarea class="field-input" id="paymentRemarks" rows="3" placeholder="Optional remarks"></textarea>
+
+      <button type="submit" class="btn-approve" data-permission="farmer_wages.manage">
+        Confirm Payment
+      </button>
+    </form>
+  </dialog>
+
+  <script type="module" src="../../../js/accountant/farmer-wages.js"></script>
+  <script type="module" src="../../../js/accountant/sidebar.js"></script>
+  <script type="module" src="../../../js/accountant/table-cards.js"></script>
+  <script type="module" src="../../../js/feature/theme.js"></script>
+</body>
+
+</html>
