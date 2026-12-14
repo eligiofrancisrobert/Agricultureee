@@ -69,6 +69,66 @@ function setBusy(value) {
 }
 
 // ============================================================
+// CONFIRM MODAL
+// ============================================================
+
+function confirmModal({
+    title,
+    message,
+    confirmText = 'Confirm',
+    cancelText = 'Cancel',
+    danger = false
+}) {
+    return new Promise((resolve) => {
+        const previouslyFocused = document.activeElement;
+        const overlay = document.createElement('div');
+        overlay.className = 'modal-overlay';
+
+        overlay.innerHTML = `
+            <div class="modal-box" role="dialog" aria-modal="true"
+                aria-labelledby="confirm-modal-title">
+                <h3 id="confirm-modal-title">${escapeHTML(title)}</h3>
+                <p class="modal-message">${escapeHTML(message)}</p>
+                <div class="modal-actions">
+                    <button type="button" class="btn ghost" data-result="cancel">
+                        ${escapeHTML(cancelText)}
+                    </button>
+                    <button type="button" class="btn${danger ? ' danger' : ''}"
+                        data-result="confirm">
+                        ${escapeHTML(confirmText)}
+                    </button>
+                </div>
+            </div>
+        `;
+
+        const close = (result) => {
+            document.removeEventListener('keydown', onKey);
+            overlay.remove();
+            previouslyFocused?.focus?.();
+            resolve(result);
+        };
+
+        const onKey = (event) => {
+            if (event.key === 'Escape') close(false);
+        };
+
+        overlay.addEventListener('click', (event) => {
+            if (event.target === overlay) {
+                close(false);
+                return;
+            }
+
+            const button = event.target.closest('[data-result]');
+            if (button) close(button.dataset.result === 'confirm');
+        });
+
+        document.addEventListener('keydown', onKey);
+        document.body.append(overlay);
+        overlay.querySelector('[data-result="confirm"]').focus();
+    });
+}
+
+// ============================================================
 // AUTHENTICATION
 // ============================================================
 
@@ -665,11 +725,14 @@ async function handleRowAction(action, id) {
     if (action === 'toggle') {
         const activate = !crop.is_active;
 
-        const confirmed = window.confirm(
-            activate
-                ? `Reactivate "${crop.crops_name}" for new plantings?`
-                : `Deactivate "${crop.crops_name}"? It will no longer be available for new plantings.`
-        );
+        const confirmed = await confirmModal({
+            title: activate ? 'Reactivate this crop?' : 'Deactivate this crop?',
+            message: activate
+                ? `"${crop.crops_name}" will be available again for new plantings.`
+                : `"${crop.crops_name}" will no longer be available for new plantings.`,
+            confirmText: activate ? 'Reactivate' : 'Deactivate',
+            danger: !activate
+        });
 
         if (!confirmed) return;
 
@@ -684,9 +747,14 @@ async function handleRowAction(action, id) {
     }
 
     if (action === 'delete') {
-        const confirmed = window.confirm(
-            `Soft-delete "${crop.crops_name}"? Historical records will be retained.`
-        );
+        const confirmed = await confirmModal({
+            title: 'Soft-delete this crop?',
+            message:
+                `"${crop.crops_name}" will be moved to deleted crops.\n\n` +
+                'Historical records will be retained.',
+            confirmText: 'Soft Delete',
+            danger: true
+        });
 
         if (!confirmed) return;
 
@@ -704,9 +772,11 @@ async function handleRowAction(action, id) {
     }
 
     if (action === 'restore') {
-        const confirmed = window.confirm(
-            `Restore "${crop.crops_name}" to the crop catalog?`
-        );
+        const confirmed = await confirmModal({
+            title: 'Restore this crop?',
+            message: `"${crop.crops_name}" will be restored to the catalog and set to Active.`,
+            confirmText: 'Restore Crop'
+        });
 
         if (!confirmed) return;
 
