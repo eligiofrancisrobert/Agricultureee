@@ -1,39 +1,14 @@
 
-document.querySelectorAll('.password-toggle[data-target]').forEach((button) => {
-    button.addEventListener('click', (event) => {
-        if (event.passwordToggleHandled) return;
-        event.passwordToggleHandled = true;
-
-        const input = document.getElementById(button.dataset.target);
-
-        if (!input) return;
-
-        const isHidden = input.type === 'password';
-
-        input.type = isHidden ? 'text' : 'password';
-        button.textContent = isHidden ? 'Hide' : 'Show';
-        button.setAttribute(
-            'aria-label',
-            isHidden ? 'Hide password' : 'Show password'
-        );
-    });
-});
+import { supabase } from "../connection.js";
 
 const form = document.getElementById("resetPasswordForm");
+const emailInput = document.getElementById("recoveryEmail");
+const otpInput = document.getElementById("recoveryCode");
 const passwordInput = document.getElementById("newPassword");
 const confirmPasswordInput = document.getElementById("confirmPassword");
 const message = document.getElementById("message");
 const saveButton = document.getElementById("saveButton");
 
-// Loaded only when needed, so a problem in connection.js shows up as a
-// readable message on submit instead of silently breaking the page.
-/** Load the shared Supabase client only when password submission needs it. */
-async function getSupabase() {
-    const module = await import("../connection.js");
-    return module.supabase;
-}
-
-/** Display password-reset feedback with the matching live announcement. */
 function showMessage(text, isError = false) {
     message.textContent = text;
     message.hidden = false;
@@ -42,7 +17,6 @@ function showMessage(text, isError = false) {
     message.style.color = isError ? "#A12622" : "#35452D";
 }
 
-/** Check the length and character classes required by this form. */
 function isStrongPassword(password) {
     return (
         password.length >= 12 &&
@@ -53,12 +27,31 @@ function isStrongPassword(password) {
     );
 }
 
-/** Verify the recovery session, update the password, then sign out locally. */
-form?.addEventListener("submit", async (event) => {
+// Automatically populate the email from the Forgot Password page.
+const params = new URLSearchParams(window.location.search);
+const requestedEmail = params.get("email");
+
+if (requestedEmail) {
+    emailInput.value = requestedEmail;
+}
+
+form.addEventListener("submit", async (event) => {
     event.preventDefault();
 
+    const email = emailInput.value.trim().toLowerCase();
+    const code = otpInput.value.trim();
     const password = passwordInput.value;
     const confirmPassword = confirmPasswordInput.value;
+
+    if (!email || !emailInput.validity.valid) {
+        showMessage("Please enter a valid email address.", true);
+        return;
+    }
+
+    if (!/^\d{6}$/.test(code)) {
+        showMessage("Please enter the 6-digit verification code.", true);
+        return;
+    }
 
     if (!isStrongPassword(password)) {
         showMessage(
@@ -76,29 +69,37 @@ form?.addEventListener("submit", async (event) => {
     saveButton.disabled = true;
 
     const buttonText = saveButton.querySelector("span");
-    if (buttonText) buttonText.textContent = "Updating...";
+
+    if (buttonText) {
+        buttonText.textContent = "Verifying...";
+    }
+
+    message.hidden = true;
 
     try {
-        const supabase = await getSupabase();
+        // Verify the six-digit Supabase Recovery OTP.
+        const { error: verifyError } = await supabase.auth.verifyOtp({
+            email,
+            token: code,
+            type: "recovery"
+        });
 
-        const { data: sessionData, error: sessionError } =
-            await supabase.auth.getSession();
-
-        if (sessionError) throw sessionError;
-
-        if (!sessionData.session) {
-            showMessage(
-                "Your recovery session is missing or expired. Please request a new password reset link.",
-                true
-            );
-            return;
+        if (verifyError) {
+            throw verifyError;
         }
 
-        const { error } = await supabase.auth.updateUser({
+        if (buttonText) {
+            buttonText.textContent = "Updating...";
+        }
+
+        // Update the password after successful OTP verification.
+        const { error: updateError } = await supabase.auth.updateUser({
             password
         });
 
-        if (error) throw error;
+        if (updateError) {
+            throw updateError;
+        }
 
         showMessage(
             "Your password has been changed successfully. You can now log in with your new password."
@@ -106,24 +107,55 @@ form?.addEventListener("submit", async (event) => {
 
         form.reset();
 
-        // form.reset() does not change the input type, so put the fields and
-        // their buttons back to the hidden state.
-        document.querySelectorAll('.password-toggle[data-target]').forEach((button) => {
+        document.querySelectorAll(".password-toggle[data-target]").forEach((button) => {
             const input = document.getElementById(button.dataset.target);
-            if (input) input.type = 'password';
-            button.textContent = 'Show';
-            button.setAttribute('aria-label', 'Show password');
+
+            if (input) {
+                input.type = "password";
+            }
+
+            button.textContent = "Show";
+            button.setAttribute("aria-label", "Show password");
         });
 
         await supabase.auth.signOut({ scope: "local" });
+
     } catch (error) {
-        console.error("Password update error:", error);
+        console.error("Password reset error:", error);
+
         showMessage(
-            error.message || "Unable to update your password. Please try again.",
+            error.message || "Unable to verify the code or update your password. Please try again.",
             true
         );
+
     } finally {
         saveButton.disabled = false;
-        if (buttonText) buttonText.textContent = "Save new password";
+
+        if (buttonText) {
+            buttonText.textContent = "Save new password";
+        }
     }
-});XMLDocument
+});
+
+// Password visibility controls.
+document.querySelectorAll(".password-toggle[data-target]").forEach((button) => {
+    button.addEventListener("click", () => {
+        const input = document.getElementById(button.dataset.target);
+
+        if (!input) return;
+
+        const isHidden = input.type === "password";
+
+        input.type = isHidden ? "text" : "password";
+        button.textContent = isHidden ? "Hide" : "Show";
+        button.setAttribute(
+            "aria-label",
+            isHidden ? "Hide password" : "Show password"
+        );
+    });
+});
+
+// Allow numbers only in the OTP field.
+otpInput.addEventListener("input", () => {
+    otpInput.value = otpInput.value.replace(/\D/g, "").slice(0, 6);
+});

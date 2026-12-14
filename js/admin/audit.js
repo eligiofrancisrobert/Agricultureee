@@ -28,6 +28,42 @@ export async function render(root, ctx) {
     const holder = h('div', { class: 'audit-table-wrap' });
     const countLabel = h('span', { class: 'audit-result-count' });
 
+    const ACTION_LABELS = {
+        update_farm_plantings: 'Update Farm Plantings',
+        insert_farm_plantings: 'Create Farm Planting',
+        delete_farm_plantings: 'Delete Farm Planting',
+        update_farm_fields: 'Update Farm Field',
+        insert_farm_fields: 'Create Farm Field',
+        delete_farm_fields: 'Delete Farm Field',
+        farm_cover_image_set: 'Set Farm Cover Image',
+        farm_cover_image_removed: 'Remove Farm Cover Image',
+        set_manager_municipality: 'Update Manager Municipality',
+        set_manager_assigned_area: 'Update Manager Assigned Area',
+        'Soft-deleted user': 'User Soft Deleted',
+        password_changed: 'Password Changed',
+        logout: 'Logged Out',
+        idle_logout: 'Automatically Logged Out',
+        logout_others: 'Logged Out Other Sessions',
+        INSERT: 'Create Staff Account',
+        UPDATE: 'Update Staff Account',
+        DELETE: 'Delete Staff Account'
+    };
+
+    const formatAction = (value) => {
+        if (!value) return 'Unknown Action';
+
+        if (ACTION_LABELS[value]) {
+            return ACTION_LABELS[value];
+        }
+
+        return String(value)
+            .replace(/([a-z])([A-Z])/g, '$1 $2')
+            .replace(/[_-]+/g, ' ')
+            .trim()
+            .toLowerCase()
+            .replace(/\b\w/g, char => char.toUpperCase());
+    };
+
     const showValue = (value) => {
         if (value === null || value === undefined || value === '') {
             return 'No data recorded';
@@ -185,7 +221,7 @@ export async function render(root, ctx) {
 
         return h('span', {
             class: `audit-action-badge audit-action--${normalized}`
-        }, value || 'Unknown');
+        }, formatAction(value));
     };
 
     const draw = () => {
@@ -198,6 +234,7 @@ export async function render(root, ctx) {
             const searchable = [
                 log.actor,
                 log.action,
+                formatAction(log.action),
                 log.target,
                 log.ip_address,
                 log.location,
@@ -247,7 +284,10 @@ export async function render(root, ctx) {
 
     const actions = [
         ...new Set(logs.map(log => log.action).filter(Boolean))
-    ].sort().map(value => [value, value]);
+    ].sort().map(value => [
+        value,
+        formatAction(value)
+    ]);
 
     const searchInput = h('input', {
         type: 'search',

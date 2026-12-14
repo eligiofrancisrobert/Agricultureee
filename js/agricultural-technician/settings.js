@@ -1,7 +1,41 @@
 import { supabase } from "../connection.js";
 import { h, toast } from "../admin/ui.js";
 
-const MIN_PASSWORD_LENGTH = 8;
+const MIN_PASSWORD_LENGTH = 15;
+const OTP_LENGTH = 6;
+const OTP_COOLDOWN = 60;
+
+let cooldownTimer = null;
+
+const stopCooldownTimer = () => {
+    clearInterval(cooldownTimer);
+    cooldownTimer = null;
+};
+
+// ============================================================
+// AUTH AUDIT
+// ============================================================
+
+async function writeAuthAudit(action, userId, newData = {}) {
+    if (!userId) {
+        console.error('Auth audit skipped: User ID is unavailable.');
+        return;
+    }
+
+    const { error } = await supabase.rpc('write_auth_audit', {
+        p_action: action,
+        p_target_user_id: userId,
+        p_old_data: {},
+        p_new_data: newData
+    });
+
+    if (error) {
+        console.error('Agricultural Technician auth audit failed:', {
+            action,
+            error
+        });
+    }
+}
 
 /* ============================================================
    TANIKALA - AGRICULTURAL TECHNICIAN SETTINGS
@@ -47,7 +81,7 @@ const formatDateTime = value => {
 function passwordStrength(password) {
     const points = [
         password.length >= MIN_PASSWORD_LENGTH,
-        password.length >= 12,
+        password.length >= 20,
         /[a-z]/.test(password) && /[A-Z]/.test(password),
         /\d/.test(password),
         /[^A-Za-z0-9]/.test(password)
@@ -103,6 +137,12 @@ function profilePanel(user, staff) {
         email.split("@")[0] ||
         "Agricultural Technician";
 
+    const status = String(staff?.status || "");
+
+    const isActive = ["active", "approved"].includes(
+        status.toLowerCase()
+    );
+
     const copyEmail = email
         ? h(
             "button",
@@ -153,11 +193,14 @@ function profilePanel(user, staff) {
             "div",
             { class: "at-settings-fields" },
 
-            field("Name", name),
+            field("Full name", name),
             field("Email", email),
             field("Role", "Agricultural Technician"),
             field("Staff ID", staff?.staff_id),
             field("Account ID", user?.id),
+            status
+                ? field("Account status", isActive ? "Active" : status)
+                : "",
             field("Member since", formatDay(user?.created_at)),
             field("Last sign-in", formatDateTime(user?.last_sign_in_at))
         )
@@ -171,23 +214,29 @@ function profilePanel(user, staff) {
 function appearancePanel() {
     const html = document.documentElement;
 
-    const savedTheme =
-        localStorage.getItem("tanikala-theme") ||
-        localStorage.getItem("theme") ||
-        html.dataset.theme ||
-        "light";
-
     const toggle = h("input", {
         type: "checkbox",
         "aria-label": "Dark mode"
     });
+
+    let savedTheme = html.dataset.theme;
+
+    if (!savedTheme) {
+        try {
+            savedTheme =
+                localStorage.getItem("tanikala-theme") ||
+                localStorage.getItem("theme");
+        } catch (error) {
+            console.warn("Unable to read theme preference:", error);
+        }
+    }
 
     toggle.checked = savedTheme === "dark";
 
     toggle.addEventListener("change", () => {
         const next = toggle.checked ? "dark" : "light";
 
-        html.setAttribute("data-theme", next);
+        html.dataset.theme = next;
 
         try {
             localStorage.setItem("tanikala-theme", next);
@@ -196,7 +245,6 @@ function appearancePanel() {
             console.warn("Unable to save theme preference:", error);
         }
 
-        // Keep the header theme button icon in sync.
         const icon = document.querySelector("#themeToggle i");
 
         if (icon) {
@@ -248,9 +296,10 @@ function appearancePanel() {
 
 /* ============================================================
    SECURITY PANEL
+   OTP-BASED PASSWORD RECOVERY
    ============================================================ */
 
-function securityPanel() {
+function securityPanel(email, userId) {
     const message = h("p", { class: "at-settings-msg error" });
     message.hidden = true;
 
@@ -273,7 +322,7 @@ function securityPanel() {
     const submit = h(
         "button",
         { class: "at-button", type: "submit" },
-        "Update password"
+        "Send OTP"
     );
 
     const strengthFill = h("div", { class: "at-strength-fill" });
@@ -314,10 +363,178 @@ function securityPanel() {
         confirmPassword.type = type;
     });
 
+    /* ---------- OTP State ---------- */
+
+    let otpSent = false;
+    let verified = false;
+    let submitting = false;
+
+    const otpInput = h("input", {
+        class: "at-form-input",
+        id: "atOtp",
+        type: "text",
+        inputmode: "numeric",
+        autocomplete: "one-time-code",
+        maxlength: String(OTP_LENGTH),
+        placeholder: `Enter your ${OTP_LENGTH}-digit verification code`
+    });
+
+    otpInput.addEventListener("input", () => {
+        otpInput.value = otpInput.value
+            .replace(/\D/g, "")
+            .slice(0, OTP_LENGTH);
+    });
+
+    const resend = h(
+        "button",
+        {
+            class: "at-button at-button-secondary",
+            type: "button"
+        },
+        "Resend code"
+    );
+
+    const otpBox = h(
+        "div",
+        { class: "at-settings-form-field" },
+        h("label", { for: "atOtp" }, "Verification code (OTP)"),
+        otpInput,
+        resend
+    );
+
+    otpBox.hidden = true;
+    resend.hidden = true;
+
+    const buttonText = () => {
+        if (!otpSent) return "Send OTP";
+        if (verified) return "Change password";
+        return "Verify and change password";
+    };
+
+    /* ---------- Message Helper ---------- */
+
     const showError = text => {
         message.textContent = text;
         message.hidden = false;
     };
+
+    const clearError = () => {
+        message.textContent = "";
+        message.hidden = true;
+    };
+
+    /* ---------- Cooldown ---------- */
+
+    const resetResend = () => {
+        stopCooldownTimer();
+
+        resend.disabled = false;
+        resend.textContent = "Resend code";
+    };
+
+    const startCooldown = () => {
+        let seconds = OTP_COOLDOWN;
+
+        stopCooldownTimer();
+
+        resend.disabled = true;
+        resend.textContent = `Resend code (${seconds}s)`;
+
+        cooldownTimer = setInterval(() => {
+            seconds -= 1;
+
+            if (seconds <= 0) {
+                resetResend();
+                return;
+            }
+
+            resend.textContent = `Resend code (${seconds}s)`;
+        }, 1000);
+    };
+
+    /* ---------- Send Recovery OTP ---------- */
+
+    const sendOtp = async () => {
+        if (!email) {
+            throw new Error("Your account email address is unavailable.");
+        }
+
+        const { error } = await supabase.auth.resetPasswordForEmail(
+            email
+        );
+
+        if (error) throw error;
+
+        otpSent = true;
+        verified = false;
+
+        otpBox.hidden = false;
+        resend.hidden = false;
+
+        otpInput.value = "";
+        otpInput.disabled = false;
+
+        startCooldown();
+
+        toast("Verification code sent to your email.");
+    };
+
+    /* ---------- Verify Recovery OTP ---------- */
+
+    const verifyRecoveryOtp = async () => {
+        const code = otpInput.value.trim();
+
+        if (!new RegExp(`^\\d{${OTP_LENGTH}}$`).test(code)) {
+            throw new Error(
+                `Enter the valid ${OTP_LENGTH}-digit verification code.`
+            );
+        }
+
+        const { error } = await supabase.auth.verifyOtp({
+            email,
+            token: code,
+            type: "recovery"
+        });
+
+        if (error) {
+            console.error("Recovery OTP verification failed:", error);
+
+            throw new Error(
+                "Wrong or expired verification code. Please try again."
+            );
+        }
+
+        verified = true;
+        otpInput.disabled = true;
+
+        toast("Verification successful.");
+    };
+
+    /* ---------- Update Password ---------- */
+
+    const updatePassword = async () => {
+        if (!verified) {
+            throw new Error("Please verify your email code first.");
+        }
+
+        const { error } = await supabase.auth.updateUser({
+            password: newPassword.value
+        });
+
+        if (error) throw error;
+
+        // Audit only after Supabase confirms the password update.
+        await writeAuthAudit(
+            "password_changed",
+            userId,
+            {
+                method: "email_otp_recovery",
+                role: "agricultural_technician"
+            }
+        );
+    };
+
+    /* ---------- Form ---------- */
 
     const form = h(
         "form",
@@ -346,14 +563,44 @@ function securityPanel() {
             "Show passwords"
         ),
 
+        otpBox,
+
         message,
 
         h("div", { class: "at-settings-actions" }, submit)
     );
 
+    /* ---------- Resend OTP ---------- */
+
+    resend.addEventListener("click", async () => {
+        if (submitting || resend.disabled) return;
+
+        clearError();
+
+        resend.disabled = true;
+
+        try {
+            await sendOtp();
+            submit.textContent = buttonText();
+        } catch (error) {
+            console.error("Resend recovery OTP failed:", error);
+
+            resend.disabled = false;
+
+            showError(
+                error?.message || "Could not resend the verification code."
+            );
+        }
+    });
+
+    /* ---------- Submit ---------- */
+
     form.addEventListener("submit", async event => {
         event.preventDefault();
-        message.hidden = true;
+
+        if (submitting) return;
+
+        clearError();
 
         if (newPassword.value.length < MIN_PASSWORD_LENGTH) {
             showError(
@@ -367,35 +614,62 @@ function securityPanel() {
             return;
         }
 
+        submitting = true;
         submit.disabled = true;
-        submit.textContent = "Updating...";
 
         try {
-            const { error } = await supabase.auth.updateUser({
-                password: newPassword.value
-            });
+            if (!otpSent) {
+                submit.textContent = "Sending OTP...";
 
-            if (error) throw error;
+                await sendOtp();
+
+                return;
+            }
+
+            if (!verified) {
+                submit.textContent = "Verifying...";
+
+                await verifyRecoveryOtp();
+            }
+
+            submit.textContent = "Updating password...";
+
+            await updatePassword();
 
             form.reset();
 
+            otpSent = false;
+            verified = false;
+
+            otpInput.disabled = false;
+            otpBox.hidden = true;
+            resend.hidden = true;
+
+            resetResend();
+
             strength.hidden = true;
+
             newPassword.type = "password";
             confirmPassword.type = "password";
 
-            toast("Password updated.");
+            showToggle.checked = false;
+
+            clearError();
+
+            toast("Password updated successfully.");
 
         } catch (error) {
-            console.error("Password update failed:", error);
+            console.error("Password recovery failed:", error);
 
             showError(
                 error?.message ||
-                "Could not update the password. Please try again."
+                "Could not complete password recovery. Please try again."
             );
 
         } finally {
+            submitting = false;
             submit.disabled = false;
-            submit.textContent = "Update password";
+            submit.textContent = buttonText();
         }
     });
 
@@ -416,7 +690,7 @@ function securityPanel() {
    SESSIONS PANEL
    ============================================================ */
 
-function sessionsPanel() {
+function sessionsPanel(userId) {
     const message = h("p", { class: "at-settings-msg error" });
     message.hidden = true;
 
@@ -426,14 +700,23 @@ function sessionsPanel() {
         "Sign out other devices"
     );
 
+    let resetTimer;
+
     button.addEventListener("click", async () => {
-        if (
-            !window.confirm(
-                "Sign out of all other devices? You will stay signed in here."
-            )
-        ) {
+        if (button.dataset.confirm !== "true") {
+            button.dataset.confirm = "true";
+            button.textContent = "Click again to confirm";
+
+            resetTimer = setTimeout(() => {
+                delete button.dataset.confirm;
+                button.textContent = "Sign out other devices";
+            }, 4000);
+
             return;
         }
+
+        clearTimeout(resetTimer);
+        delete button.dataset.confirm;
 
         message.hidden = true;
         button.disabled = true;
@@ -445,6 +728,15 @@ function sessionsPanel() {
             });
 
             if (error) throw error;
+
+            await writeAuthAudit(
+                "logout_others",
+                userId,
+                {
+                    role: "agricultural_technician",
+                    scope: "others"
+                }
+            );
 
             toast("Signed out of all other devices.");
 
@@ -490,6 +782,8 @@ export async function render(root, ctx) {
         throw new Error("Agricultural Technician Settings requires a root element.");
     }
 
+    stopCooldownTimer();
+
     const page = h(
         "section",
         { class: "at-settings" },
@@ -532,8 +826,8 @@ export async function render(root, ctx) {
                     { class: "at-settings-stack" },
 
                     appearancePanel(),
-                    securityPanel(),
-                    sessionsPanel()
+                    securityPanel(user.email, user.id),
+                    sessionsPanel(user.id)
                 )
             )
         );
@@ -549,4 +843,8 @@ export async function render(root, ctx) {
             )
         );
     }
+}
+
+export function cleanup() {
+    stopCooldownTimer();
 }

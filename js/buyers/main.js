@@ -121,6 +121,43 @@ export function showToast(message, type = "success") {
     setTimeout(() => toast.remove(), 4000);
 }
 
+/* ============ AUTH AUDIT LOG ============ */
+
+async function writeAuthAudit(action, userId, newData = {}) {
+    if (!userId) return false;
+
+    try {
+        const { error } = await supabase.rpc("write_auth_audit", {
+            p_action: action,
+            p_target_user_id: userId,
+            p_old_data: {},
+            p_new_data: {
+                role: BUYER_ROLE,
+                ...newData
+            }
+        });
+
+        if (error) {
+            console.error("Buyer auth audit failed:", {
+                action,
+                error
+            });
+
+            return false;
+        }
+
+        return true;
+
+    } catch (error) {
+        console.error("Buyer auth audit exception:", {
+            action,
+            error
+        });
+
+        return false;
+    }
+}
+
 /* ============ PERMISSIONS ============ */
 
 async function loadBuyerPermissions(userId) {
@@ -271,7 +308,7 @@ function setupHeader(user) {
 
 /* ============ LOGOUT ============ */
 
-function setupLogout() {
+function setupLogout(user) {
     const button = document.getElementById("logoutBtn");
 
     if (!button || button.dataset.logoutInitialized === "true") {
@@ -289,6 +326,11 @@ function setupLogout() {
         button.textContent = "Logging out...";
 
         try {
+            // Record logout before ending the authenticated session.
+            await writeAuthAudit("logout", user.id, {
+                email: user.email || null
+            });
+
             const { error } = await supabase.auth.signOut();
 
             if (error) throw error;
@@ -371,7 +413,6 @@ function showAccessDenied(
 
 export async function initBuyerPage() {
     initializeTheme();
-    setupLogout();
     setupSessionGuard();
 
     currentPermissions.clear();
@@ -429,6 +470,7 @@ export async function initBuyerPage() {
         await loadBuyerPermissions(user.id);
 
         setupHeader(user);
+        setupLogout(user);
         applyPermissionVisibility();
 
         return {

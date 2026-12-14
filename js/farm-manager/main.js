@@ -8,6 +8,7 @@ import {
 
 const FARM_MANAGER_ROLE_ID = 1;
 const ACTIVE_STATUS_ID = 1;
+const FM_ROLE = 'farm_manager';
 
 const TITLES = {
     dashboard: 'Dashboard',
@@ -84,6 +85,45 @@ function isCartRoute() {
     if (route() !== 'browse-products') return false;
 
     return location.hash.slice(1).split('/')[1] === 'cart';
+}
+
+// ============================================================
+// AUTH AUDIT LOG
+// ============================================================
+
+async function writeAuthAudit(action, userId, newData = {}) {
+    if (!userId) return false;
+
+    try {
+        const { error } = await supabase.rpc('write_auth_audit', {
+            p_action: action,
+            p_target_user_id: userId,
+            p_old_data: {},
+            p_new_data: {
+                role: FM_ROLE,
+                ...newData
+            }
+        });
+
+        if (error) {
+            console.error('Farm Manager auth audit failed:', {
+                action,
+                error
+            });
+
+            return false;
+        }
+
+        return true;
+
+    } catch (error) {
+        console.error('Farm Manager auth audit exception:', {
+            action,
+            error
+        });
+
+        return false;
+    }
 }
 
 // ============================================================
@@ -621,6 +661,12 @@ function setupChrome() {
             logoutButton.textContent = 'Logging out...';
 
             try {
+                // Audit must run before signing out.
+                // Failure to write the audit must not block logout.
+                if (ctx.staff?.user_id) {
+                    await writeAuthAudit('logout', ctx.staff.user_id);
+                }
+
                 cleanupNotifications();
                 cleanupCartButton();
 

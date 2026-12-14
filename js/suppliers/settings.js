@@ -1,7 +1,51 @@
+
 import { supabase } from "../connection.js";
 import { h, toast } from "../admin/ui.js";
 
-const MIN_PASSWORD_LENGTH = 8;
+const MIN_PASSWORD_LENGTH = 15;
+const OTP_LENGTH = 6;
+const OTP_COOLDOWN = 60;
+const SUPPLIER_ROLE = "supplier";
+
+// Module-level para ma-clear ng cleanup() at ng susunod na render().
+let cooldownTimer = null;
+
+const stopCooldownTimer = () => {
+    clearInterval(cooldownTimer);
+    cooldownTimer = null;
+};
+
+/* ============================================================
+   AUTH AUDIT
+   ============================================================ */
+
+async function writeAuthAudit(action, targetUserId, oldData = {}, newData = {}) {
+    if (!targetUserId) {
+        console.warn("Supplier auth audit skipped: missing user ID.");
+        return;
+    }
+
+    try {
+        const { error } = await supabase.rpc("write_auth_audit", {
+            p_action: action,
+            p_target_user_id: targetUserId,
+            p_old_data: oldData,
+            p_new_data: newData,
+        });
+
+        if (error) {
+            console.error("Supplier auth audit failed:", {
+                action,
+                error,
+            });
+        }
+    } catch (error) {
+        console.error("Supplier auth audit exception:", {
+            action,
+            error,
+        });
+    }
+}
 
 /* ============================================================
    TANIKALA - SUPPLIER SETTINGS
@@ -47,7 +91,7 @@ const formatDateTime = value => {
 function passwordStrength(password) {
     const points = [
         password.length >= MIN_PASSWORD_LENGTH,
-        password.length >= 12,
+        password.length >= 20,
         /[a-z]/.test(password) && /[A-Z]/.test(password),
         /\d/.test(password),
         /[^A-Za-z0-9]/.test(password)
@@ -170,23 +214,30 @@ function profilePanel(user) {
 function appearancePanel() {
     const html = document.documentElement;
 
-    const savedTheme =
-        localStorage.getItem("tanikala-theme") ||
-        localStorage.getItem("theme") ||
-        html.dataset.theme ||
-        "light";
-
     const toggle = h("input", {
         type: "checkbox",
         "aria-label": "Dark mode"
     });
+
+    // Ang kasalukuyang theme sa page ang sinusundan ng toggle.
+    let savedTheme = html.dataset.theme;
+
+    if (!savedTheme) {
+        try {
+            savedTheme =
+                localStorage.getItem("tanikala-theme") ||
+                localStorage.getItem("theme");
+        } catch (error) {
+            console.warn("Unable to read theme preference:", error);
+        }
+    }
 
     toggle.checked = savedTheme === "dark";
 
     toggle.addEventListener("change", () => {
         const next = toggle.checked ? "dark" : "light";
 
-        html.setAttribute("data-theme", next);
+        html.dataset.theme = next;
 
         try {
             localStorage.setItem("tanikala-theme", next);
@@ -247,9 +298,13 @@ function appearancePanel() {
 
 /* ============================================================
    SECURITY PANEL
+   OTP-BASED PASSWORD RECOVERY
    ============================================================ */
 
-function securityPanel() {
+function securityPanel(user) {
+    const email = user?.email || "";
+    const userId = user?.id || "";
+
     const message = h("p", { class: "sup-settings-msg error" });
     message.hidden = true;
 
@@ -272,7 +327,7 @@ function securityPanel() {
     const submit = h(
         "button",
         { class: "sup-button", type: "submit" },
-        "Update password"
+        "Send OTP"
     );
 
     const strengthFill = h("div", { class: "sup-strength-fill" });
@@ -313,10 +368,191 @@ function securityPanel() {
         confirmPassword.type = type;
     });
 
+    /* ---------- OTP State ---------- */
+
+    let otpSent = false;
+    let verified = false;
+    let submitting = false;
+
+    const otpInput = h("input", {
+        class: "sup-form-input",
+        id: "supOtp",
+        type: "text",
+        inputmode: "numeric",
+        autocomplete: "one-time-code",
+        maxlength: String(OTP_LENGTH),
+        placeholder: `Enter your ${OTP_LENGTH}-digit verification code`
+    });
+
+    otpInput.addEventListener("input", () => {
+        otpInput.value = otpInput.value
+            .replace(/\D/g, "")
+            .slice(0, OTP_LENGTH);
+    });
+
+    const resend = h(
+        "button",
+        {
+            class: "sup-button sup-button-secondary",
+            type: "button"
+        },
+        "Resend code"
+    );
+
+    const otpBox = h(
+        "div",
+        { class: "sup-settings-form-field" },
+        h("label", { for: "supOtp" }, "Verification code (OTP)"),
+        otpInput,
+        resend
+    );
+
+    otpBox.hidden = true;
+    resend.hidden = true;
+
+    const buttonText = () => {
+        if (!otpSent) return "Send OTP";
+        if (verified) return "Change password";
+        return "Verify and change password";
+    };
+
+    /* ---------- Message Helper ---------- */
+
     const showError = text => {
         message.textContent = text;
         message.hidden = false;
     };
+
+    const clearError = () => {
+        message.textContent = "";
+        message.hidden = true;
+    };
+
+    /* ---------- Cooldown ---------- */
+
+    const resetResend = () => {
+        stopCooldownTimer();
+
+        resend.disabled = false;
+        resend.textContent = "Resend code";
+    };
+
+    const startCooldown = () => {
+        let seconds = OTP_COOLDOWN;
+
+        stopCooldownTimer();
+
+        resend.disabled = true;
+        resend.textContent = `Resend code (${seconds}s)`;
+
+        cooldownTimer = setInterval(() => {
+            seconds -= 1;
+
+            if (seconds <= 0) {
+                resetResend();
+                return;
+            }
+
+            resend.textContent = `Resend code (${seconds}s)`;
+        }, 1000);
+    };
+
+    /* ---------- Send Recovery OTP ---------- */
+
+    const sendOtp = async () => {
+        if (!email) {
+            throw new Error("Your account email address is unavailable.");
+        }
+
+        /*
+         * IMPORTANT:
+         * resetPasswordForEmail() sends the RECOVERY email.
+         *
+         * The Supabase Recovery email template must use:
+         * {{ .Token }}
+         *
+         * Do not replace this with signInWithOtp().
+         */
+
+        const { error } = await supabase.auth.resetPasswordForEmail(
+            email
+        );
+
+        if (error) throw error;
+
+        otpSent = true;
+        verified = false;
+
+        otpBox.hidden = false;
+        resend.hidden = false;
+
+        otpInput.value = "";
+        otpInput.disabled = false;
+
+        startCooldown();
+
+        toast("Verification code sent to your email.");
+    };
+
+    /* ---------- Verify Recovery OTP ---------- */
+
+    const verifyRecoveryOtp = async () => {
+        const code = otpInput.value.trim();
+
+        if (!new RegExp(`^\\d{${OTP_LENGTH}}$`).test(code)) {
+            throw new Error(
+                `Enter the valid ${OTP_LENGTH}-digit verification code.`
+            );
+        }
+
+        const { error } = await supabase.auth.verifyOtp({
+            email,
+            token: code,
+            type: "recovery"
+        });
+
+        if (error) {
+            console.error("Recovery OTP verification failed:", error);
+
+            throw new Error(
+                "Wrong or expired verification code. Please try again."
+            );
+        }
+
+        verified = true;
+
+        // Isang beses lang magagamit ang code, kaya i-lock na.
+        otpInput.disabled = true;
+
+        toast("Verification successful.");
+    };
+
+    /* ---------- Update Password ---------- */
+
+    const updatePassword = async () => {
+        if (!verified) {
+            throw new Error("Please verify your email code first.");
+        }
+
+        const { error } = await supabase.auth.updateUser({
+            password: newPassword.value
+        });
+
+        if (error) throw error;
+
+        // Audit only after Supabase confirms the password update.
+        await writeAuthAudit(
+            "password_changed",
+            userId,
+            {},
+            {
+                role: SUPPLIER_ROLE,
+                method: "email_otp_recovery",
+            }
+        );
+    };
+
+    /* ---------- Form ---------- */
 
     const form = h(
         "form",
@@ -345,14 +581,44 @@ function securityPanel() {
             "Show passwords"
         ),
 
+        otpBox,
+
         message,
 
         h("div", { class: "sup-settings-actions" }, submit)
     );
 
+    /* ---------- Resend OTP ---------- */
+
+    resend.addEventListener("click", async () => {
+        if (submitting || resend.disabled) return;
+
+        clearError();
+
+        resend.disabled = true;
+
+        try {
+            await sendOtp();
+            submit.textContent = buttonText();
+        } catch (error) {
+            console.error("Resend recovery OTP failed:", error);
+
+            resend.disabled = false;
+
+            showError(
+                error?.message || "Could not resend the verification code."
+            );
+        }
+    });
+
+    /* ---------- Submit ---------- */
+
     form.addEventListener("submit", async event => {
         event.preventDefault();
-        message.hidden = true;
+
+        if (submitting) return;
+
+        clearError();
 
         if (newPassword.value.length < MIN_PASSWORD_LENGTH) {
             showError(
@@ -366,35 +632,70 @@ function securityPanel() {
             return;
         }
 
+        submitting = true;
         submit.disabled = true;
-        submit.textContent = "Updating...";
 
         try {
-            const { error } = await supabase.auth.updateUser({
-                password: newPassword.value
-            });
+            /* STEP 1: Send recovery OTP */
 
-            if (error) throw error;
+            if (!otpSent) {
+                submit.textContent = "Sending OTP...";
+
+                await sendOtp();
+
+                return;
+            }
+
+            /* STEP 2: Verify recovery OTP */
+
+            if (!verified) {
+                submit.textContent = "Verifying...";
+
+                await verifyRecoveryOtp();
+            }
+
+            /* STEP 3: Update password */
+
+            submit.textContent = "Updating password...";
+
+            await updatePassword();
+
+            /* STEP 4: Reset form after success */
 
             form.reset();
 
+            otpSent = false;
+            verified = false;
+
+            otpInput.disabled = false;
+            otpBox.hidden = true;
+            resend.hidden = true;
+
+            resetResend();
+
             strength.hidden = true;
+
             newPassword.type = "password";
             confirmPassword.type = "password";
 
-            toast("Password updated.");
+            showToggle.checked = false;
+
+            clearError();
+
+            toast("Password updated successfully.");
 
         } catch (error) {
-            console.error("Password update failed:", error);
+            console.error("Password recovery failed:", error);
 
             showError(
                 error?.message ||
-                "Could not update the password. Please try again."
+                "Could not complete password recovery. Please try again."
             );
 
         } finally {
+            submitting = false;
             submit.disabled = false;
-            submit.textContent = "Update password";
+            submit.textContent = buttonText();
         }
     });
 
@@ -415,7 +716,9 @@ function securityPanel() {
    SESSIONS PANEL
    ============================================================ */
 
-function sessionsPanel() {
+function sessionsPanel(user) {
+    const userId = user?.id || "";
+
     const message = h("p", { class: "sup-settings-msg error" });
     message.hidden = true;
 
@@ -425,14 +728,23 @@ function sessionsPanel() {
         "Sign out other devices"
     );
 
+    let resetTimer;
+
     button.addEventListener("click", async () => {
-        if (
-            !window.confirm(
-                "Sign out of all other devices? You will stay signed in here."
-            )
-        ) {
+        if (button.dataset.confirm !== "true") {
+            button.dataset.confirm = "true";
+            button.textContent = "Click again to confirm";
+
+            resetTimer = setTimeout(() => {
+                delete button.dataset.confirm;
+                button.textContent = "Sign out other devices";
+            }, 4000);
+
             return;
         }
+
+        clearTimeout(resetTimer);
+        delete button.dataset.confirm;
 
         message.hidden = true;
         button.disabled = true;
@@ -444,6 +756,17 @@ function sessionsPanel() {
             });
 
             if (error) throw error;
+
+            // Audit only after Supabase confirms other sessions were signed out.
+            await writeAuthAudit(
+                "logout_others",
+                userId,
+                {},
+                {
+                    role: SUPPLIER_ROLE,
+                    scope: "others",
+                }
+            );
 
             toast("Signed out of all other devices.");
 
@@ -489,6 +812,8 @@ export async function render({ view }) {
         throw new Error("Supplier Settings requires a view element.");
     }
 
+    stopCooldownTimer();
+
     const page = h(
         "section",
         { class: "sup-settings" },
@@ -531,8 +856,8 @@ export async function render({ view }) {
                     { class: "sup-settings-stack" },
 
                     appearancePanel(),
-                    securityPanel(),
-                    sessionsPanel()
+                    securityPanel(user),
+                    sessionsPanel(user)
                 )
             )
         );
@@ -548,4 +873,8 @@ export async function render({ view }) {
             )
         );
     }
+}
+
+export function cleanup() {
+    stopCooldownTimer();
 }

@@ -1,3 +1,4 @@
+
 import { supabase } from '../connection.js';
 import { h, pageHead, select, toast } from './ui.js';
 
@@ -11,6 +12,9 @@ let draftOverrides = new Map();
 let selectedRole = 'farm_manager';
 let selectedUserId = '';
 let currentUserId = null;
+
+let currentUser = null;
+let currentProfile = null;
 
 let loading = false;
 let saving = false;
@@ -26,7 +30,6 @@ let backupLoading = false;
 let backupCreating = false;
 let backupDownloadingId = null;
 let backupLoadError = '';
-
 let backupPollTimer = null;
 let backupPollInFlight = false;
 
@@ -55,6 +58,8 @@ let backupScheduleLoading = false;
 let backupScheduleSaving = false;
 let backupScheduleLoaded = false;
 
+let passwordChanging = false;
+
 const PROFILE = [
     'dashboard.view',
     'profile.view',
@@ -70,7 +75,6 @@ const ROLE_PERMISSIONS = {
         'farm_actions.approve', 'farm_actions.edit',
         'plantings.view', 'plantings.create',
         'plant_now.view', 'plant_now.create',
-        'plantings.view', 'plantings.create',
         'crops.view', 'crops.create', 'crops.edit', 'crops.delete',
         'harvests.view',
         'reports.view', 'reports.export',
@@ -222,7 +226,6 @@ function permissionLabel(permission) {
 
 function getRoleCatalog() {
     const allowedKeys = ROLE_PERMISSIONS[selectedRole];
-
     if (!allowedKeys) return [];
 
     return catalog.filter((permission) =>
@@ -259,21 +262,11 @@ function getIndividualOverride(permissionKey) {
 function getPermissionState(permissionKey) {
     if (draftOverrides.has(permissionKey)) {
         const draftValue = draftOverrides.get(permissionKey);
-
-        if (draftValue !== null) {
-            return draftValue;
-        }
-
-        return getRoleDefault(permissionKey);
+        return draftValue !== null ? draftValue : getRoleDefault(permissionKey);
     }
 
     const override = getIndividualOverride(permissionKey);
-
-    if (override) {
-        return Boolean(override.is_allowed);
-    }
-
-    return getRoleDefault(permissionKey);
+    return override ? Boolean(override.is_allowed) : getRoleDefault(permissionKey);
 }
 
 function getPermissionSource(permissionKey) {
@@ -283,21 +276,18 @@ function getPermissionSource(permissionKey) {
             : 'Unsaved individual change';
     }
 
-    if (getIndividualOverride(permissionKey)) {
-        return 'Individual override';
-    }
-
-    return 'Role default';
+    return getIndividualOverride(permissionKey)
+        ? 'Individual override'
+        : 'Role default';
 }
 
 function setPermissionState(permissionKey, allowed) {
     const roleDefault = getRoleDefault(permissionKey);
 
-    if (allowed === roleDefault) {
-        draftOverrides.set(permissionKey, null);
-    } else {
-        draftOverrides.set(permissionKey, allowed);
-    }
+    draftOverrides.set(
+        permissionKey,
+        allowed === roleDefault ? null : allowed
+    );
 
     render();
 }
@@ -320,10 +310,7 @@ function formatBackupDate(value) {
     if (!value) return 'Not available';
 
     const date = new Date(value);
-
-    if (Number.isNaN(date.getTime())) {
-        return 'Not available';
-    }
+    if (Number.isNaN(date.getTime())) return 'Not available';
 
     return date.toLocaleString('en-PH', {
         year: 'numeric',
@@ -336,10 +323,7 @@ function formatBackupDate(value) {
 
 function formatBackupSize(bytes) {
     const size = Number(bytes);
-
-    if (!Number.isFinite(size) || size <= 0) {
-        return '0 B';
-    }
+    if (!Number.isFinite(size) || size <= 0) return '0 B';
 
     const units = ['B', 'KB', 'MB', 'GB', 'TB'];
     const index = Math.min(
@@ -351,27 +335,16 @@ function formatBackupSize(bytes) {
 }
 
 function formatBackupStatus(status) {
-    const value = String(status || 'unknown')
-        .trim()
-        .toLowerCase();
-
+    const value = String(status || 'unknown').trim().toLowerCase();
     return value.charAt(0).toUpperCase() + value.slice(1);
 }
 
 function getBackupStatusClass(status) {
     const value = String(status || 'unknown').toLowerCase();
 
-    if (['completed', 'success', 'successful'].includes(value)) {
-        return 'completed';
-    }
-
-    if (['failed', 'cancelled'].includes(value)) {
-        return 'failed';
-    }
-
-    if (['pending', 'running'].includes(value)) {
-        return 'pending';
-    }
+    if (['completed', 'success', 'successful'].includes(value)) return 'completed';
+    if (['failed', 'cancelled'].includes(value)) return 'failed';
+    if (['pending', 'running'].includes(value)) return 'pending';
 
     return 'pending';
 }
@@ -403,7 +376,450 @@ function isBackupRestorable(backup) {
 }
 
 // ----------------------------------------
-// GENERIC MODAL (replaces alert / confirm / prompt)
+// PROFILE
+// ----------------------------------------
+
+function formatProfileDate(value) {
+    if (!value) return 'Not available';
+
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return 'Not available';
+
+    return date.toLocaleDateString('en-PH', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+    });
+}
+
+function formatProfileDateTime(value) {
+    if (!value) return 'Not available';
+
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return 'Not available';
+
+    return date.toLocaleString('en-PH', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+    });
+}
+
+function getProfileName() {
+    return (
+        currentProfile?.full_name
+        || currentUser?.user_metadata?.full_name
+        || currentUser?.user_metadata?.fullName
+        || currentUser?.email?.split('@')[0]
+        || 'Administrator'
+    );
+}
+
+function getProfileInitials(name) {
+    return String(name || 'A')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 2)
+        .map((part) => part.charAt(0).toUpperCase())
+        .join('');
+}
+
+function renderProfileField(label, value) {
+    return h(
+        'div',
+        { class: 'admin-profile-field' },
+        h('small', {}, label),
+        h('strong', {}, value || 'Not available')
+    );
+}
+
+/*
+ * Sends a recovery OTP to the administrator's registered email.
+ * The Supabase recovery email template must use {{ .Token }}.
+ * The entered OTP is verified before allowing the password update.
+ */
+async function changePasswordWithOtp() {
+    if (passwordChanging) return;
+
+    const email = currentUser?.email || currentProfile?.email;
+
+    if (!email) {
+        toast('Your account email address is unavailable.');
+        return;
+    }
+
+    const confirmed = await appModal({
+        title: 'Change Password',
+        message: 'A six-digit password reset OTP will be sent to your registered email address.',
+        detail: email,
+        confirmText: 'Send OTP',
+    });
+
+    if (!confirmed) return;
+
+    passwordChanging = true;
+    render();
+
+    try {
+        const { error } = await supabase.auth.resetPasswordForEmail(email);
+
+        if (error) throw error;
+
+        toast('Password reset OTP sent to your email.');
+
+        await showPasswordOtpModal(email);
+    } catch (error) {
+        console.error('Password reset OTP request failed:', error);
+        toast(error.message || 'Unable to send password reset OTP.');
+    } finally {
+        passwordChanging = false;
+        render();
+    }
+}
+
+function showPasswordOtpModal(email) {
+    return new Promise((resolve) => {
+        const previousFocus = document.activeElement;
+
+        const overlay = h('div', {
+            class: 'app-modal',
+            role: 'dialog',
+            'aria-modal': 'true',
+            'aria-labelledby': 'password-otp-title',
+        });
+
+        const otpInput = h('input', {
+            type: 'text',
+            class: 'form-control',
+            inputmode: 'numeric',
+            autocomplete: 'one-time-code',
+            maxlength: '6',
+            placeholder: 'Enter 6-digit OTP',
+            'aria-label': 'Six-digit OTP',
+        });
+
+        const passwordInput = h('input', {
+            type: 'password',
+            class: 'form-control',
+            autocomplete: 'new-password',
+            placeholder: 'New password',
+            'aria-label': 'New password',
+        });
+
+        const confirmPasswordInput = h('input', {
+            type: 'password',
+            class: 'form-control',
+            autocomplete: 'new-password',
+            placeholder: 'Confirm new password',
+            'aria-label': 'Confirm new password',
+        });
+
+        const confirmButton = h(
+            'button',
+            {
+                type: 'button',
+                class: 'btn btn-primary',
+                disabled: true,
+            },
+            'Verify OTP & Change Password'
+        );
+
+        const cancelButton = h(
+            'button',
+            {
+                type: 'button',
+                class: 'btn btn-secondary',
+            },
+            'Cancel'
+        );
+
+        const updateButtonState = () => {
+            const otp = otpInput.value.trim();
+            const password = passwordInput.value;
+            const confirmation = confirmPasswordInput.value;
+
+            confirmButton.disabled = !(
+                /^\d{6}$/.test(otp)
+                && password.length >= 8
+                && confirmation.length >= 8
+            );
+        };
+
+        otpInput.addEventListener('input', () => {
+            otpInput.value = otpInput.value.replace(/\D/g, '').slice(0, 6);
+            updateButtonState();
+        });
+
+        passwordInput.addEventListener('input', updateButtonState);
+        confirmPasswordInput.addEventListener('input', updateButtonState);
+
+        const card = h(
+            'div',
+            { class: 'app-modal-card' },
+            h('h3', { id: 'password-otp-title' }, 'Verify Password Reset OTP'),
+            h(
+                'p',
+                { class: 'app-modal-message' },
+                `Enter the six-digit OTP sent to ${email}, then enter your new password.`
+            ),
+            h(
+                'div',
+                { class: 'app-modal-field' },
+                h('label', {}, 'Six-digit OTP'),
+                otpInput
+            ),
+            h(
+                'div',
+                { class: 'app-modal-field' },
+                h('label', {}, 'New Password'),
+                passwordInput
+            ),
+            h(
+                'div',
+                { class: 'app-modal-field' },
+                h('label', {}, 'Confirm New Password'),
+                confirmPasswordInput
+            ),
+            h(
+                'small',
+                { class: 'backup-note' },
+                'Your password must contain at least 8 characters.'
+            ),
+            h(
+                'div',
+                { class: 'app-modal-actions' },
+                cancelButton,
+                confirmButton
+            )
+        );
+
+        overlay.appendChild(card);
+
+        let submitting = false;
+
+        const close = (result) => {
+            document.removeEventListener('keydown', onKeydown, true);
+            overlay.remove();
+            previousFocus?.focus?.();
+            resolve(result);
+        };
+
+        const onKeydown = (event) => {
+            if (event.key === 'Escape' && !submitting) {
+                event.preventDefault();
+                close(false);
+            }
+        };
+
+        cancelButton.addEventListener('click', () => {
+            if (!submitting) close(false);
+        });
+
+        confirmButton.addEventListener('click', async () => {
+            if (submitting) return;
+
+            const token = otpInput.value.trim();
+            const password = passwordInput.value;
+            const confirmation = confirmPasswordInput.value;
+
+            if (!/^\d{6}$/.test(token)) {
+                toast('Enter a valid six-digit OTP.');
+                return;
+            }
+
+            if (password.length < 8) {
+                toast('Password must contain at least 8 characters.');
+                return;
+            }
+
+            if (password !== confirmation) {
+                toast('Passwords do not match.');
+                return;
+            }
+
+            submitting = true;
+            confirmButton.disabled = true;
+            confirmButton.textContent = 'Verifying OTP...';
+            cancelButton.disabled = true;
+
+            try {
+                const { error: verifyError } = await supabase.auth.verifyOtp({
+                    email,
+                    token,
+                    type: 'recovery',
+                });
+
+                if (verifyError) throw verifyError;
+
+                const { error: updateError } = await supabase.auth.updateUser({
+                    password,
+                });
+
+                if (updateError) throw updateError;
+
+                // Universal auth audit log: record only after password update succeeds.
+                const { error: auditError } = await supabase.rpc(
+                    'write_auth_audit',
+                    {
+                        p_action: 'password_changed',
+                        p_target_user_id: currentUserId,
+                        p_old_data: {},
+                        p_new_data: {
+                            event: 'Administrator password changed successfully',
+                            method: 'email_otp',
+                        },
+                    }
+                );
+
+                if (auditError) {
+                    console.error('Password change audit logging failed:', auditError);
+                }
+
+                toast('Password changed successfully.');
+                close(true);
+            } catch (error) {
+                console.error('Password change failed:', error);
+                toast(error.message || 'Invalid OTP or unable to change password.');
+
+                submitting = false;
+                confirmButton.disabled = false;
+                confirmButton.textContent = 'Verify OTP & Change Password';
+                cancelButton.disabled = false;
+            }
+        });
+
+        document.addEventListener('keydown', onKeydown, true);
+        document.body.appendChild(overlay);
+        otpInput.focus();
+    });
+}
+
+function renderProfileSection() {
+    const name = getProfileName();
+    const email = currentUser?.email || currentProfile?.email || '';
+    const role = currentProfile?.role || 'admin';
+    const status = currentProfile?.status || 'Active';
+
+    const copyButton = h(
+        'button',
+        {
+            type: 'button',
+            class: 'btn btn-secondary admin-profile-copy',
+            disabled: !email,
+            onclick: async () => {
+                try {
+                    await navigator.clipboard.writeText(email);
+                    toast('Email copied successfully.');
+                } catch (error) {
+                    console.error('Failed to copy email:', error);
+                    toast('Unable to copy email.');
+                }
+            },
+        },
+        'Copy Email'
+    );
+
+    const changePasswordButton = h(
+        'button',
+        {
+            type: 'button',
+            class: 'btn btn-secondary admin-profile-password',
+            disabled: passwordChanging || !email,
+            onclick: changePasswordWithOtp,
+        },
+        passwordChanging ? 'Sending OTP...' : 'Change Password'
+    );
+
+    return h(
+        'section',
+        { class: 'admin-profile-section' },
+
+        h(
+            'div',
+            { class: 'admin-profile-header' },
+            h(
+                'div',
+                {},
+                h('h2', {}, 'Profile'),
+                h('p', {}, 'View your administrator account information.')
+            ),
+            h('span', { class: 'admin-profile-role' }, 'Administrator')
+        ),
+
+        h(
+            'div',
+            { class: 'admin-profile-card' },
+
+            h(
+                'div',
+                { class: 'admin-profile-identity' },
+                h(
+                    'div',
+                    { class: 'admin-profile-avatar' },
+                    getProfileInitials(name)
+                ),
+                h(
+                    'div',
+                    { class: 'admin-profile-identity-info' },
+                    h('h3', {}, name),
+                    h('p', {}, email || 'No email available')
+                ),
+                copyButton,
+                changePasswordButton
+            ),
+
+            h(
+                'div',
+                { class: 'admin-profile-details' },
+                renderProfileField('Full Name', name),
+                renderProfileField('Email Address', email),
+                renderProfileField(
+                    'Role',
+                    String(role)
+                        .replaceAll('_', ' ')
+                        .replace(/\b\w/g, (letter) => letter.toUpperCase())
+                ),
+                renderProfileField('Account ID', currentUser?.id),
+                renderProfileField(
+                    'Account Status',
+                    String(status).replace(/\b\w/g, (letter) => letter.toUpperCase())
+                ),
+                renderProfileField(
+                    'Member Since',
+                    formatProfileDate(currentUser?.created_at)
+                ),
+                renderProfileField(
+                    'Last Sign In',
+                    formatProfileDateTime(currentUser?.last_sign_in_at)
+                )
+            )
+        )
+    );
+}
+
+async function loadCurrentProfile() {
+    if (!currentUserId) return;
+
+    const { data, error } = await supabase
+        .from('profiles')
+        .select('id, full_name, email, role, status')
+        .eq('id', currentUserId)
+        .maybeSingle();
+
+    if (error) {
+        console.error('Failed to load admin profile:', error);
+        currentProfile = null;
+        return;
+    }
+
+    currentProfile = data || null;
+}
+
+// ----------------------------------------
+// GENERIC MODAL
 // ----------------------------------------
 
 function appModal({
@@ -587,27 +1003,21 @@ async function loadBackupHistory({ silent = false } = {}) {
 
         if (
             !selectedRestoreBackupId
-            || !backupHistory.some(
-                (backup) => backup.id === selectedRestoreBackupId
-            )
+            || !backupHistory.some((backup) => backup.id === selectedRestoreBackupId)
         ) {
             const latestRestorable = backupHistory.find(isBackupRestorable);
             selectedRestoreBackupId = latestRestorable?.id || '';
         }
-
     } catch (error) {
         console.error('Failed to load backup history:', error);
 
         if (!silent) {
             backupLoadError = error.message || 'Failed to load backup history.';
         }
-
     } finally {
         backupPollInFlight = false;
 
-        if (!silent) {
-            backupLoading = false;
-        }
+        if (!silent) backupLoading = false;
 
         render();
         syncBackupPolling();
@@ -616,9 +1026,7 @@ async function loadBackupHistory({ silent = false } = {}) {
 
 function hasActiveBackup() {
     return backupHistory.some((backup) =>
-        ['pending', 'running'].includes(
-            String(backup.status || '').toLowerCase()
-        )
+        ['pending', 'running'].includes(String(backup.status || '').toLowerCase())
     );
 }
 
@@ -652,34 +1060,23 @@ async function createSystemBackup() {
     try {
         const { data, error } = await supabase.functions.invoke(
             'admin-system-backup',
-            {
-                body: {
-                    backupType: 'manual',
-                },
-            }
+            { body: { backupType: 'manual' } }
         );
 
         if (error) {
-            throw new Error(
-                error.message || 'Could not start the backup workflow.'
-            );
+            throw new Error(error.message || 'Could not start the backup workflow.');
         }
 
         if (!data?.success || !data?.backupId) {
-            throw new Error(
-                data?.error || 'The backup service returned an unexpected response.'
-            );
+            throw new Error(data?.error || 'The backup service returned an unexpected response.');
         }
 
         toast('Backup successfully queued.');
-
         await loadBackupHistory();
         syncBackupPolling();
-
     } catch (error) {
         console.error('Failed to create system backup:', error);
         toast(error.message || 'Failed to create system backup.');
-
     } finally {
         backupCreating = false;
         render();
@@ -720,10 +1117,6 @@ function hideBackupDownloadModal() {
     document.getElementById('backup-download-modal')?.remove();
 }
 
-// ----------------------------------------
-// DOWNLOAD COMPLETED BACKUP
-// ----------------------------------------
-
 async function downloadSystemBackup(backup) {
     if (backupDownloadingId) return;
 
@@ -741,10 +1134,8 @@ async function downloadSystemBackup(backup) {
     showBackupDownloadModal();
 
     try {
-        const {
-            data: sessionData,
-            error: sessionError,
-        } = await supabase.auth.getSession();
+        const { data: sessionData, error: sessionError } =
+            await supabase.auth.getSession();
 
         if (sessionError) throw sessionError;
 
@@ -772,18 +1163,13 @@ async function downloadSystemBackup(backup) {
 
         if (!response.ok) {
             const responseText = await response.text();
-
             let errorMessage = `Download failed (${response.status}).`;
 
             try {
                 const errorData = JSON.parse(responseText);
-                errorMessage = errorData.error
-                    || errorData.message
-                    || errorMessage;
+                errorMessage = errorData.error || errorData.message || errorMessage;
             } catch {
-                if (responseText) {
-                    errorMessage = responseText.slice(0, 500);
-                }
+                if (responseText) errorMessage = responseText.slice(0, 500);
             }
 
             throw new Error(errorMessage);
@@ -795,9 +1181,7 @@ async function downloadSystemBackup(backup) {
             throw new Error('The downloaded backup file is empty.');
         }
 
-        const signature = new Uint8Array(
-            await blob.slice(0, 4).arrayBuffer()
-        );
+        const signature = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
 
         if (
             signature.length < 4
@@ -810,11 +1194,7 @@ async function downloadSystemBackup(backup) {
         }
 
         const filename = `tanikala-system-backup-${backup.id}.zip`;
-        const downloadBlob = new Blob(
-            [blob],
-            { type: 'application/zip' }
-        );
-
+        const downloadBlob = new Blob([blob], { type: 'application/zip' });
         const downloadUrl = URL.createObjectURL(downloadBlob);
 
         const link = document.createElement('a');
@@ -828,11 +1208,9 @@ async function downloadSystemBackup(backup) {
         setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
 
         toast('Backup download started.');
-
     } catch (error) {
         console.error('Backup download failed:', error);
         toast(error.message || 'Failed to download system backup.');
-
     } finally {
         hideBackupDownloadModal();
         backupDownloadingId = null;
@@ -846,26 +1224,18 @@ function renderBackupHistoryItem(backup) {
         String(backup.status || '').toLowerCase()
     );
 
-    const isCompleted =
-        String(backup.status || '').toLowerCase() === 'completed';
-
+    const isCompleted = String(backup.status || '').toLowerCase() === 'completed';
     const isDownloading = backupDownloadingId === backup.id;
 
     const details = h(
         'div',
         { class: 'backup-history-details' },
-
         h(
             'div',
             {},
             h('strong', {}, formatBackupStatus(backup.status)),
-            h(
-                'small',
-                {},
-                `${String(backup.backup_type || 'manual').toUpperCase()} backup`
-            )
+            h('small', {}, `${String(backup.backup_type || 'manual').toUpperCase()} backup`)
         ),
-
         h(
             'div',
             {},
@@ -876,7 +1246,6 @@ function renderBackupHistoryItem(backup) {
                 `Database: ${formatBackupStatus(backup.database_status)} · Storage: ${formatBackupStatus(backup.storage_status)}`
             )
         ),
-
         h(
             'div',
             {},
@@ -919,63 +1288,38 @@ function renderBackupHistoryItem(backup) {
 
     if (backup.error_message) {
         links.push(
-            h(
-                'small',
-                { class: 'backup-history-error' },
-                backup.error_message
-            )
+            h('small', { class: 'backup-history-error' }, backup.error_message)
         );
     }
 
     return h(
         'div',
         { class: 'backup-history-item' },
-
         h(
             'div',
             { class: 'backup-history-heading' },
-            h(
-                'strong',
-                {},
-                `Backup ${String(backup.id).slice(0, 8)}`
-            ),
+            h('strong', {}, `Backup ${String(backup.id).slice(0, 8)}`),
             h(
                 'span',
                 { class: `backup-status ${statusClass}` },
                 formatBackupStatus(backup.status)
             )
         ),
-
         isActive
             ? h(
                 'div',
                 { class: 'backup-progress-indicator' },
                 h('span', { class: 'backup-spinner' }),
-                h(
-                    'span',
-                    {},
-                    'Backup is in progress. Status updates automatically.'
-                )
+                h('span', {}, 'Backup is in progress. Status updates automatically.')
             )
             : null,
-
         details,
-
         h(
             'div',
             { class: 'backup-history-components' },
-            h(
-                'span',
-                {},
-                `Database: ${formatBackupSize(backup.database_size_bytes)}`
-            ),
-            h(
-                'span',
-                {},
-                `Storage: ${formatBackupSize(backup.storage_size_bytes)}`
-            )
+            h('span', {}, `Database: ${formatBackupSize(backup.database_size_bytes)}`),
+            h('span', {}, `Storage: ${formatBackupSize(backup.storage_size_bytes)}`)
         ),
-
         ...links
     );
 }
@@ -999,10 +1343,7 @@ async function loadBackupSchedule() {
             .maybeSingle();
 
         if (error) throw error;
-
-        if (!data) {
-            throw new Error('Backup schedule settings record was not found.');
-        }
+        if (!data) throw new Error('Backup schedule settings record was not found.');
 
         backupSchedule = {
             enabled: Boolean(data.enabled),
@@ -1011,11 +1352,9 @@ async function loadBackupSchedule() {
         };
 
         backupScheduleLoaded = true;
-
     } catch (error) {
         console.error('Failed to load backup schedule:', error);
         toast(error.message || 'Failed to load automatic backup schedule.');
-
     } finally {
         backupScheduleLoading = false;
         render();
@@ -1033,10 +1372,7 @@ function updateBackupSchedule(field, value) {
     render();
 
     const control = $(`[data-backup-schedule="${field}"]`);
-
-    if (control) {
-        control.focus();
-    }
+    if (control) control.focus();
 }
 
 async function saveBackupSchedule() {
@@ -1044,9 +1380,7 @@ async function saveBackupSchedule() {
         backupScheduleSaving
         || backupScheduleLoading
         || !backupScheduleLoaded
-    ) {
-        return;
-    }
+    ) return;
 
     const time = String(backupSchedule.backup_time || '').trim();
     const timezone = String(backupSchedule.timezone || '').trim();
@@ -1093,11 +1427,9 @@ async function saveBackupSchedule() {
         };
 
         toast('Automatic backup schedule saved successfully.');
-
     } catch (error) {
         console.error('Failed to save backup schedule:', error);
         toast(error.message || 'Failed to save automatic backup schedule.');
-
     } finally {
         backupScheduleSaving = false;
         render();
@@ -1166,21 +1498,16 @@ async function loadRestoreHistory({ silent = false } = {}) {
 
         restoreHistory = data || [];
         restoreLoadError = '';
-
     } catch (error) {
         console.error('Failed to load restore history:', error);
 
         if (!silent) {
-            restoreLoadError = error.message
-                || 'Failed to load recovery history.';
+            restoreLoadError = error.message || 'Failed to load recovery history.';
         }
-
     } finally {
         restorePollInFlight = false;
 
-        if (!silent) {
-            restoreLoading = false;
-        }
+        if (!silent) restoreLoading = false;
 
         render();
         syncRestorePolling();
@@ -1199,7 +1526,6 @@ async function startSystemRestore() {
         return;
     }
 
-    // Step 1: type the complete Backup ID (replaces window.prompt)
     const idConfirmed = await appModal({
         title: 'Confirm Production Recovery',
         message:
@@ -1213,11 +1539,9 @@ async function startSystemRestore() {
 
     if (!idConfirmed) return;
 
-    // Step 2: final confirmation (replaces window.confirm)
     const finalConfirmed = await appModal({
         title: 'Final Confirmation',
-        message:
-            'Start production database recovery using this backup?',
+        message: 'Start production database recovery using this backup?',
         confirmText: 'Start Recovery',
         danger: true,
     });
@@ -1241,36 +1565,23 @@ async function startSystemRestore() {
 
         if (error) {
             throw new Error(
-                data?.error
-                || error.message
-                || 'Could not start the recovery workflow.'
+                data?.error || error.message || 'Could not start the recovery workflow.'
             );
         }
 
         if (!data?.success || !data?.restoreId) {
             throw new Error(
-                data?.error
-                || 'The recovery service returned an unexpected response.'
+                data?.error || 'The recovery service returned an unexpected response.'
             );
         }
 
         toast('Production recovery successfully queued.');
-
         await loadRestoreHistory();
         syncRestorePolling();
-
     } catch (error) {
         console.error('Failed to start system recovery:', error);
-
-        toast(
-            error.message
-            || 'Failed to start production database recovery.'
-        );
-
-        // Retrieve logs in case the request reached the Edge Function
-        // but the frontend did not receive its response.
+        toast(error.message || 'Failed to start production database recovery.');
         await loadRestoreHistory({ silent: true });
-
     } finally {
         restoreCreating = false;
         restoreConfirming = false;
@@ -1290,18 +1601,13 @@ function renderRestoreHistoryItem(restore) {
         h(
             'div',
             { class: 'backup-history-heading' },
-            h(
-                'strong',
-                {},
-                `Recovery ${String(restore.id).slice(0, 8)}`
-            ),
+            h('strong', {}, `Recovery ${String(restore.id).slice(0, 8)}`),
             h(
                 'span',
                 { class: `backup-status ${statusClass}` },
                 formatBackupStatus(restore.status)
             )
         ),
-
         h(
             'div',
             { class: 'backup-history-details' },
@@ -1312,9 +1618,7 @@ function renderRestoreHistoryItem(restore) {
                 h(
                     'small',
                     {},
-                    backup
-                        ? String(backup.id).slice(0, 8)
-                        : String(restore.backup_id || 'Not available')
+                    backup ? String(backup.id).slice(0, 8) : String(restore.backup_id || 'Not available')
                 )
             ),
             h(
@@ -1326,28 +1630,15 @@ function renderRestoreHistoryItem(restore) {
             h(
                 'div',
                 {},
-                h(
-                    'strong',
-                    {},
-                    formatBackupStatus(restore.database_status)
-                ),
+                h('strong', {}, formatBackupStatus(restore.database_status)),
                 h('small', {}, 'Database recovery')
             )
         ),
-
         h(
             'div',
             { class: 'backup-history-components' },
-            h(
-                'span',
-                {},
-                `Database: ${formatBackupStatus(restore.database_status)}`
-            ),
-            h(
-                'span',
-                {},
-                `Storage: ${formatBackupStatus(restore.storage_status)}`
-            )
+            h('span', {}, `Database: ${formatBackupStatus(restore.database_status)}`),
+            h('span', {}, `Storage: ${formatBackupStatus(restore.storage_status)}`)
         ),
     ];
 
@@ -1357,11 +1648,7 @@ function renderRestoreHistoryItem(restore) {
                 'div',
                 { class: 'backup-progress-indicator' },
                 h('span', { class: 'backup-spinner' }),
-                h(
-                    'span',
-                    {},
-                    'Recovery is in progress. Status updates automatically.'
-                )
+                h('span', {}, 'Recovery is in progress. Status updates automatically.')
             )
         );
     }
@@ -1383,25 +1670,16 @@ function renderRestoreHistoryItem(restore) {
 
     if (restore.error_message) {
         elements.push(
-            h(
-                'small',
-                { class: 'backup-history-error' },
-                restore.error_message
-            )
+            h('small', { class: 'backup-history-error' }, restore.error_message)
         );
     }
 
-    return h(
-        'div',
-        { class: 'backup-history-item' },
-        ...elements
-    );
+    return h('div', { class: 'backup-history-item' }, ...elements);
 }
 
 function renderSystemRecovery() {
     const selectedBackup = getSelectedRestoreBackup();
     const activeRestore = hasActiveRestore();
-
     const restorableBackups = backupHistory.filter(isBackupRestorable);
 
     const backupOptions = [
@@ -1417,7 +1695,6 @@ function renderSystemRecovery() {
         selectedRestoreBackupId,
         (value) => {
             if (restoreCreating || activeRestore) return;
-
             selectedRestoreBackupId = value;
             render();
         },
@@ -1439,46 +1716,22 @@ function renderSystemRecovery() {
                 'div',
                 { class: 'backup-overview-card' },
                 h('span', {}, 'Selected Backup'),
-                h(
-                    'strong',
-                    {},
-                    formatBackupDate(selectedBackup.created_at)
-                ),
-                h(
-                    'small',
-                    {},
-                    `ID: ${selectedBackup.id}`
-                )
+                h('strong', {}, formatBackupDate(selectedBackup.created_at)),
+                h('small', {}, `ID: ${selectedBackup.id}`)
             ),
             h(
                 'div',
                 { class: 'backup-overview-card' },
                 h('span', {}, 'Database Status'),
-                h(
-                    'strong',
-                    {},
-                    formatBackupStatus(selectedBackup.database_status)
-                ),
-                h(
-                    'small',
-                    {},
-                    `Database size: ${formatBackupSize(selectedBackup.database_size_bytes)}`
-                )
+                h('strong', {}, formatBackupStatus(selectedBackup.database_status)),
+                h('small', {}, `Database size: ${formatBackupSize(selectedBackup.database_size_bytes)}`)
             ),
             h(
                 'div',
                 { class: 'backup-overview-card' },
                 h('span', {}, 'Backup Type'),
-                h(
-                    'strong',
-                    {},
-                    String(selectedBackup.backup_type || 'manual').toUpperCase()
-                ),
-                h(
-                    'small',
-                    {},
-                    `Backup status: ${formatBackupStatus(selectedBackup.status)}`
-                )
+                h('strong', {}, String(selectedBackup.backup_type || 'manual').toUpperCase()),
+                h('small', {}, `Backup status: ${formatBackupStatus(selectedBackup.status)}`)
             )
         )
         : h(
@@ -1488,17 +1741,9 @@ function renderSystemRecovery() {
         );
 
     const historyContent = restoreLoading
-        ? h(
-            'div',
-            { class: 'backup-history-empty' },
-            'Loading recovery history...'
-        )
+        ? h('div', { class: 'backup-history-empty' }, 'Loading recovery history...')
         : restoreLoadError
-            ? h(
-                'div',
-                { class: 'backup-history-empty' },
-                restoreLoadError
-            )
+            ? h('div', { class: 'backup-history-empty' }, restoreLoadError)
             : restoreHistory.length > 0
                 ? h(
                     'div',
@@ -1514,30 +1759,24 @@ function renderSystemRecovery() {
     return h(
         'div',
         { class: 'backup-panel backup-recovery-panel' },
-
         h('h3', {}, 'System Recovery'),
-
         h(
             'p',
             {},
             'Restore the production database using a previously completed database backup.'
         ),
-
         h(
             'div',
             { class: 'backup-warning' },
             'WARNING: Production recovery overwrites existing public database records with the selected backup. Records created after that backup may be lost. Only proceed after verifying the selected backup.'
         ),
-
         h(
             'div',
             { class: 'backup-schedule-field' },
             h('label', {}, 'Select Backup'),
             backupSelect
         ),
-
         selectedBackupDetails,
-
         activeRestore
             ? h(
                 'div',
@@ -1555,7 +1794,6 @@ function renderSystemRecovery() {
                 )
             )
             : null,
-
         h(
             'button',
             {
@@ -1574,13 +1812,11 @@ function renderSystemRecovery() {
                     ? 'Recovery in Progress...'
                     : 'Restore Selected Backup'
         ),
-
         h(
             'small',
             { class: 'backup-note' },
             'You must enter the complete Backup ID and confirm the operation before the production recovery workflow can start.'
         ),
-
         h(
             'div',
             { class: 'backup-history-header' },
@@ -1605,13 +1841,12 @@ function renderSystemRecovery() {
                 restoreLoading ? 'Refreshing...' : 'Refresh'
             )
         ),
-
         historyContent
     );
 }
 
 // ----------------------------------------
-// EXISTING PERMISSION RENDERING
+// PERMISSION RENDERING
 // ----------------------------------------
 
 function renderPermissionCard(permission) {
@@ -1672,11 +1907,7 @@ function renderModule(moduleName, modulePermissions) {
             'div',
             { class: 'permission-module-head' },
             h('h3', {}, moduleName),
-            h(
-                'span',
-                { class: 'permission-module-count' },
-                `${allowedCount}/${modulePermissions.length} allowed`
-            )
+            h('span', { class: 'permission-module-count' }, `${allowedCount}/${modulePermissions.length} allowed`)
         ),
         h(
             'div',
@@ -1744,7 +1975,6 @@ function render() {
             render();
 
             const box = $('.permission-search');
-
             if (box) {
                 box.focus();
                 box.setSelectionRange(cursorPosition, cursorPosition);
@@ -1802,24 +2032,23 @@ function render() {
         'div',
         { class: 'role-permissions' },
 
+        renderProfileSection(),
+
         h(
             'div',
             { class: 'permission-toolbar' },
-
             h(
                 'div',
                 { class: 'permission-role-field' },
                 h('label', {}, 'Select Role'),
                 roleSelect
             ),
-
             h(
                 'div',
                 { class: 'permission-user-field' },
                 h('label', {}, 'Select User/Staff'),
                 accountSelect
             ),
-
             h(
                 'div',
                 { class: 'permission-search-field' },
@@ -1845,9 +2074,7 @@ function render() {
             ? h('p', { class: 'empty' }, 'No active accounts found for this role.')
             : null,
 
-        selectedUserId
-            ? summary
-            : null,
+        selectedUserId ? summary : null,
 
         selectedUserId
             ? h(
@@ -1883,11 +2110,7 @@ function render() {
                 : null,
 
         !loading && selectedUserId && visible.length === 0
-            ? h(
-                'p',
-                { class: 'empty' },
-                'No permissions configured for this role.'
-            )
+            ? h('p', { class: 'empty' }, 'No permissions configured for this role.')
             : null,
 
         h(
@@ -1988,7 +2211,6 @@ async function loadAccounts() {
                 .eq('status_id', 1)
                 .not('user_id', 'is', null)
                 .order('full_name');
-
         } else {
             const profileRole = PROFILE_ROLE_VALUES[role.key];
 
@@ -2006,7 +2228,6 @@ async function loadAccounts() {
         }
 
         if (result.error) throw result.error;
-
         if (requestId !== accountRequestId) return;
 
         accounts = (result.data || [])
@@ -2016,13 +2237,11 @@ async function loadAccounts() {
                 email: item.email,
             }))
             .filter((item) => item.user_id);
-
     } catch (error) {
         if (requestId !== accountRequestId) return;
 
         console.error('Failed to load accounts:', error);
         toast(error.message || 'Failed to load users/staff.');
-
     } finally {
         if (requestId === accountRequestId) {
             accountsLoading = false;
@@ -2065,9 +2284,7 @@ async function loadSelectedPermissions() {
             requestId !== loadRequestId
             || userId !== selectedUserId
             || roleKey !== selectedRole
-        ) {
-            return;
-        }
+        ) return;
 
         roleDefaults = (defaultsResult.data || []).map((item) => ({
             ...item,
@@ -2078,7 +2295,6 @@ async function loadSelectedPermissions() {
             ...item,
             is_allowed: Boolean(item.is_allowed),
         }));
-
     } catch (error) {
         if (requestId !== loadRequestId) return;
 
@@ -2098,9 +2314,7 @@ async function savePermissions() {
         || loading
         || !selectedUserId
         || !hasUnsavedChanges()
-    ) {
-        return;
-    }
+    ) return;
 
     const userId = selectedUserId;
     const roleKey = selectedRole;
@@ -2144,14 +2358,10 @@ async function savePermissions() {
             if (error) throw error;
         }
 
-        if (selectedUserId !== userId || selectedRole !== roleKey) {
-            return;
-        }
+        if (selectedUserId !== userId || selectedRole !== roleKey) return;
 
         toast('Individual permissions saved successfully.');
-
         await loadSelectedPermissions();
-
     } catch (error) {
         console.error('Failed to save individual permissions:', error);
         toast(error.message || 'Failed to save individual permissions.');
@@ -2183,22 +2393,12 @@ function renderBackupSection() {
         : 'pending';
 
     const latestIsActive = latestBackup
-        && ['pending', 'running'].includes(
-            String(latestBackup.status || '').toLowerCase()
-        );
+        && ['pending', 'running'].includes(String(latestBackup.status || '').toLowerCase());
 
     const historyContent = backupLoading
-        ? h(
-            'div',
-            { class: 'backup-history-empty' },
-            'Loading backup history...'
-        )
+        ? h('div', { class: 'backup-history-empty' }, 'Loading backup history...')
         : backupLoadError
-            ? h(
-                'div',
-                { class: 'backup-history-empty' },
-                backupLoadError
-            )
+            ? h('div', { class: 'backup-history-empty' }, backupLoadError)
             : backupHistory.length > 0
                 ? h(
                     'div',
@@ -2248,7 +2448,6 @@ function renderBackupSection() {
     return h(
         'section',
         { class: 'system-backup' },
-
         h(
             'div',
             { class: 'system-backup-header' },
@@ -2262,13 +2461,8 @@ function renderBackupSection() {
                     'Manage system backups and recovery operations to protect Tanikala data.'
                 )
             ),
-            h(
-                'span',
-                { class: `backup-status ${statusClass}` },
-                latestStatus
-            )
+            h('span', { class: `backup-status ${statusClass}` }, latestStatus)
         ),
-
         latestIsActive
             ? h(
                 'div',
@@ -2286,11 +2480,9 @@ function renderBackupSection() {
                 )
             )
             : null,
-
         h(
             'div',
             { class: 'backup-overview' },
-
             h(
                 'div',
                 { class: 'backup-overview-card' },
@@ -2304,7 +2496,6 @@ function renderBackupSection() {
                         : 'No completed backup information yet'
                 )
             ),
-
             h(
                 'div',
                 { class: 'backup-overview-card' },
@@ -2318,7 +2509,6 @@ function renderBackupSection() {
                         : 'Backup service connected'
                 )
             ),
-
             h(
                 'div',
                 { class: 'backup-overview-card' },
@@ -2326,9 +2516,7 @@ function renderBackupSection() {
                 h(
                     'strong',
                     {},
-                    latestBackup
-                        ? formatBackupSize(latestBackup.total_size_bytes)
-                        : 'Not available'
+                    latestBackup ? formatBackupSize(latestBackup.total_size_bytes) : 'Not available'
                 ),
                 h(
                     'small',
@@ -2339,7 +2527,6 @@ function renderBackupSection() {
                 )
             )
         ),
-
         h(
             'div',
             { class: 'backup-panel' },
@@ -2369,7 +2556,6 @@ function renderBackupSection() {
                 'The backup will run securely through the configured GitHub Actions workflow. You can monitor its progress in Backup History.'
             )
         ),
-
         h(
             'div',
             { class: 'backup-panel' },
@@ -2379,40 +2565,30 @@ function renderBackupSection() {
                 {},
                 'Configure the daily automatic backup time. The scheduler checks this setting every minute.'
             ),
-
             backupScheduleLoading
-                ? h(
-                    'p',
-                    { class: 'backup-note' },
-                    'Loading automatic backup settings...'
-                )
+                ? h('p', { class: 'backup-note' }, 'Loading automatic backup settings...')
                 : null,
-
             h(
                 'div',
                 { class: 'backup-schedule-controls' },
-
                 h(
                     'label',
                     { class: 'backup-schedule-toggle' },
                     scheduleEnabledInput,
                     'Enable automatic daily backup'
                 ),
-
                 h(
                     'div',
                     { class: 'backup-schedule-field' },
                     h('label', {}, 'Daily Backup Time'),
                     scheduleTimeInput
                 ),
-
                 h(
                     'div',
                     { class: 'backup-schedule-field' },
                     h('label', {}, 'Timezone'),
                     scheduleTimezoneInput
                 ),
-
                 h(
                     'button',
                     {
@@ -2424,19 +2600,15 @@ function renderBackupSection() {
                             || !backupScheduleLoaded,
                         onclick: saveBackupSchedule,
                     },
-                    backupScheduleSaving
-                        ? 'Saving Schedule...'
-                        : 'Save Schedule'
+                    backupScheduleSaving ? 'Saving Schedule...' : 'Save Schedule'
                 )
             ),
-
             h(
                 'small',
                 { class: 'backup-note' },
                 'The automatic scheduler uses the saved time and timezone. Disabling this option stops future automatic backups without affecting manual backups.'
             )
         ),
-
         h(
             'div',
             { class: 'backup-panel' },
@@ -2466,7 +2638,6 @@ function renderBackupSection() {
             ),
             historyContent
         ),
-
         renderSystemRecovery()
     );
 }
@@ -2487,7 +2658,8 @@ async function init() {
 
         if (userError) throw userError;
 
-        currentUserId = userData?.user?.id || null;
+        currentUser = userData?.user || null;
+        currentUserId = currentUser?.id || null;
 
         if (!currentUserId) {
             throw new Error('Unable to verify administrator account.');
@@ -2511,6 +2683,8 @@ async function init() {
             );
             return;
         }
+
+        await loadCurrentProfile();
 
         const { data: catalogData, error: catalogError } = await supabase
             .from('permission_catalog')
@@ -2539,7 +2713,6 @@ async function init() {
             loadBackupSchedule(),
             loadRestoreHistory(),
         ]);
-
     } catch (error) {
         console.error('Admin Settings initialization failed:', error);
         loading = false;
@@ -2574,10 +2747,15 @@ async function renderView(viewRoot) {
     selectedUserId = '';
     currentUserId = null;
 
+    currentUser = null;
+    currentProfile = null;
+
     loading = false;
     saving = false;
     accountsLoading = false;
     searchTerm = '';
+
+    passwordChanging = false;
 
     backupHistory = [];
     backupLoading = false;

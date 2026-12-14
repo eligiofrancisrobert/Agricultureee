@@ -1,6 +1,9 @@
+
 import { supabase } from '../connection.js';
 
-const MIN_PASSWORD_LENGTH = 8;
+const MIN_PASSWORD_LENGTH = 15;
+const OTP_LENGTH = 6;
+const OTP_COOLDOWN = 60;
 const THEME_KEY = 'theme';
 
 const FARMER_NAVIGATION_PERMISSIONS = {
@@ -23,10 +26,16 @@ const todayLabel = document.getElementById('todayLabel');
 let currentUser = null;
 let currentProfile = null;
 let themeSwitch = null;
+let cooldownTimer = null;
 
 const permissionCache = new Map();
 
 /* ---------- Small UI helpers ---------- */
+
+function stopCooldownTimer() {
+    clearInterval(cooldownTimer);
+    cooldownTimer = null;
+}
 
 /** Build a DOM element: h('div', { class: 'x', onclick }, child, child). */
 function h(tag, attrs = {}, ...children) {
@@ -96,7 +105,6 @@ function applyTheme(theme) {
 
     document.documentElement.setAttribute('data-theme', next);
 
-    // Keep the Appearance switch in sync with the topbar toggle.
     if (themeSwitch) themeSwitch.checked = next === 'dark';
 }
 
@@ -314,6 +322,7 @@ async function loadAccount() {
     if (error) throw error;
 
     return {
+        id: user?.id || null,
         name: getFarmerDisplayName(user),
         email: user?.email || '',
         createdAt: user?.created_at || '',
@@ -362,7 +371,7 @@ const formatDateTime = (value) => {
 function passwordStrength(password) {
     const points = [
         password.length >= MIN_PASSWORD_LENGTH,
-        password.length >= 12,
+        password.length >= 20,
         /[a-z]/.test(password) && /[A-Z]/.test(password),
         /\d/.test(password),
         /[^A-Za-z0-9]/.test(password)
@@ -390,6 +399,43 @@ const panelHeader = (title, subtitle, extra = '') =>
         h('div', {}, h('h3', {}, title), h('p', {}, subtitle)),
         extra
     );
+
+/* ---------- Auth Audit Logging ---------- */
+
+/**
+ * Best-effort authentication audit logging.
+ * Does not block password updates or session actions.
+ */
+async function writeFarmerAuthAudit(action, userId, newData = {}) {
+    if (!userId) return;
+
+    try {
+        const { error } = await supabase.rpc(
+            'write_auth_audit',
+            {
+                p_action: action,
+                p_target_user_id: userId,
+                p_old_data: {},
+                p_new_data: {
+                    role: 'farmer',
+                    ...newData
+                }
+            }
+        );
+
+        if (error) {
+            console.error(
+                `Farmer auth audit failed (${action}):`,
+                error
+            );
+        }
+    } catch (error) {
+        console.error(
+            `Farmer auth audit request failed (${action}):`,
+            error
+        );
+    }
+}
 
 /* ---------- Panels ---------- */
 function profilePanel(account, farms) {
@@ -499,46 +545,50 @@ function appearancePanel() {
     );
 }
 
-function securityPanel() {
-    const message = h('p', { class: 'farmer-settings-msg error' });
+/* ============================================================
+   SECURITY PANEL
+   OTP-BASED PASSWORD RECOVERY
+   ============================================================ */
+
+function securityPanel(email, userId) {
+    const message = h("p", { class: "farmer-settings-msg error" });
     message.hidden = true;
 
-    const newPassword = h('input', {
-        class: 'farmer-form-input',
-        id: 'farmerNewPassword',
-        type: 'password',
-        autocomplete: 'new-password',
+    const newPassword = h("input", {
+        class: "farmer-form-input",
+        id: "farmerNewPassword",
+        type: "password",
+        autocomplete: "new-password",
         placeholder: `At least ${MIN_PASSWORD_LENGTH} characters`
     });
 
-    const confirmPassword = h('input', {
-        class: 'farmer-form-input',
-        id: 'farmerConfirmPassword',
-        type: 'password',
-        autocomplete: 'new-password',
-        placeholder: 'Re-enter the new password'
+    const confirmPassword = h("input", {
+        class: "farmer-form-input",
+        id: "farmerConfirmPassword",
+        type: "password",
+        autocomplete: "new-password",
+        placeholder: "Re-enter the new password"
     });
 
     const submit = h(
-        'button',
-        { class: 'farmer-button', type: 'submit' },
-        'Update password'
+        "button",
+        { class: "farmer-button", type: "submit" },
+        "Send OTP"
     );
 
-    // Strength meter (advisory only).
-    const strengthFill = h('div', { class: 'farmer-strength-fill' });
-    const strengthText = h('small', {});
+    const strengthFill = h("div", { class: "farmer-strength-fill" });
+    const strengthText = h("small", {});
 
     const strength = h(
-        'div',
-        { class: 'farmer-strength', 'aria-live': 'polite' },
-        h('div', { class: 'farmer-strength-bar' }, strengthFill),
+        "div",
+        { class: "farmer-strength", "aria-live": "polite" },
+        h("div", { class: "farmer-strength-bar" }, strengthFill),
         strengthText
     );
 
     strength.hidden = true;
 
-    newPassword.addEventListener('input', () => {
+    newPassword.addEventListener("input", () => {
         if (!newPassword.value) {
             strength.hidden = true;
             return;
@@ -552,54 +602,256 @@ function securityPanel() {
         strengthText.textContent = `Password strength: ${result.label}`;
     });
 
-    // Show / hide both password fields.
-    const showToggle = h('input', {
-        type: 'checkbox',
-        id: 'farmerShowPasswords'
+    const showToggle = h("input", {
+        type: "checkbox",
+        id: "farmerShowPasswords"
     });
 
-    showToggle.addEventListener('change', () => {
-        const type = showToggle.checked ? 'text' : 'password';
+    showToggle.addEventListener("change", () => {
+        const type = showToggle.checked ? "text" : "password";
 
         newPassword.type = type;
         confirmPassword.type = type;
     });
 
-    const showError = (text) => {
+    /* ---------- OTP State ---------- */
+
+    let otpSent = false;
+    let verified = false;
+    let submitting = false;
+
+    const otpInput = h("input", {
+        class: "farmer-form-input",
+        id: "farmerOtp",
+        type: "text",
+        inputmode: "numeric",
+        autocomplete: "one-time-code",
+        maxlength: String(OTP_LENGTH),
+        placeholder: `Enter your ${OTP_LENGTH}-digit verification code`
+    });
+
+    otpInput.addEventListener("input", () => {
+        otpInput.value = otpInput.value
+            .replace(/\D/g, "")
+            .slice(0, OTP_LENGTH);
+    });
+
+    const resend = h(
+        "button",
+        {
+            class: "farmer-button farmer-button-secondary",
+            type: "button"
+        },
+        "Resend code"
+    );
+
+    const otpBox = h(
+        "div",
+        { class: "farmer-settings-form-field" },
+        h("label", { for: "farmerOtp" }, "Verification code (OTP)"),
+        otpInput,
+        resend
+    );
+
+    otpBox.hidden = true;
+    resend.hidden = true;
+
+    const buttonText = () => {
+        if (!otpSent) return "Send OTP";
+        if (verified) return "Change password";
+        return "Verify and change password";
+    };
+
+    /* ---------- Message Helper ---------- */
+
+    const showError = text => {
         message.textContent = text;
         message.hidden = false;
     };
 
+    const clearError = () => {
+        message.textContent = "";
+        message.hidden = true;
+    };
+
+    /* ---------- Cooldown ---------- */
+
+    const resetResend = () => {
+        stopCooldownTimer();
+
+        resend.disabled = false;
+        resend.textContent = "Resend code";
+    };
+
+    const startCooldown = () => {
+        let seconds = OTP_COOLDOWN;
+
+        stopCooldownTimer();
+
+        resend.disabled = true;
+        resend.textContent = `Resend code (${seconds}s)`;
+
+        cooldownTimer = setInterval(() => {
+            seconds -= 1;
+
+            if (seconds <= 0) {
+                resetResend();
+                return;
+            }
+
+            resend.textContent = `Resend code (${seconds}s)`;
+        }, 1000);
+    };
+
+    /* ---------- Send Recovery OTP ---------- */
+
+    const sendOtp = async () => {
+        if (!email) {
+            throw new Error("Your account email address is unavailable.");
+        }
+
+        const { error } = await supabase.auth.resetPasswordForEmail(
+            email
+        );
+
+        if (error) throw error;
+
+        otpSent = true;
+        verified = false;
+
+        otpBox.hidden = false;
+        resend.hidden = false;
+
+        otpInput.value = "";
+        otpInput.disabled = false;
+
+        startCooldown();
+
+        toast("Verification code sent to your email.");
+    };
+
+    /* ---------- Verify Recovery OTP ---------- */
+
+    const verifyRecoveryOtp = async () => {
+        const code = otpInput.value.trim();
+
+        if (!new RegExp(`^\\d{${OTP_LENGTH}}$`).test(code)) {
+            throw new Error(
+                `Enter the valid ${OTP_LENGTH}-digit verification code.`
+            );
+        }
+
+        const { error } = await supabase.auth.verifyOtp({
+            email,
+            token: code,
+            type: "recovery"
+        });
+
+        if (error) {
+            console.error("Recovery OTP verification failed:", error);
+
+            throw new Error(
+                "Wrong or expired verification code. Please try again."
+            );
+        }
+
+        verified = true;
+        otpInput.disabled = true;
+
+        toast("Verification successful.");
+    };
+
+    /* ---------- Update Password ---------- */
+
+    const updatePassword = async () => {
+        if (!verified) {
+            throw new Error("Please verify your email code first.");
+        }
+
+        const { error } = await supabase.auth.updateUser({
+            password: newPassword.value
+        });
+
+        if (error) throw error;
+
+        // Record only after Supabase confirms the password update.
+        await writeFarmerAuthAudit(
+            'password_changed',
+            userId,
+            {
+                method: 'email_otp_recovery',
+                event: 'Farmer password changed'
+            }
+        );
+    };
+
+    /* ---------- Form ---------- */
+
     const form = h(
-        'form',
-        { class: 'farmer-settings-form', novalidate: '' },
+        "form",
+        { class: "farmer-settings-form", novalidate: "" },
+
         h(
-            'div',
-            { class: 'farmer-settings-form-field' },
-            h('label', { for: 'farmerNewPassword' }, 'New password'),
+            "div",
+            { class: "farmer-settings-form-field" },
+            h("label", { for: "farmerNewPassword" }, "New password"),
             newPassword
         ),
+
         strength,
+
         h(
-            'div',
-            { class: 'farmer-settings-form-field' },
-            h('label', { for: 'farmerConfirmPassword' }, 'Confirm new password'),
+            "div",
+            { class: "farmer-settings-form-field" },
+            h("label", { for: "farmerConfirmPassword" }, "Confirm new password"),
             confirmPassword
         ),
+
         h(
-            'label',
-            { for: 'farmerShowPasswords', class: 'farmer-show-passwords' },
+            "label",
+            { for: "farmerShowPasswords", class: "farmer-show-passwords" },
             showToggle,
-            'Show passwords'
+            "Show passwords"
         ),
+
+        otpBox,
+
         message,
-        h('div', { class: 'farmer-settings-actions' }, submit)
+
+        h("div", { class: "farmer-settings-actions" }, submit)
     );
 
-    /** Validate and submit the new password with Supabase Auth. */
-    form.addEventListener('submit', async (event) => {
+    /* ---------- Resend OTP ---------- */
+
+    resend.addEventListener("click", async () => {
+        if (submitting || resend.disabled) return;
+
+        clearError();
+
+        resend.disabled = true;
+
+        try {
+            await sendOtp();
+            submit.textContent = buttonText();
+        } catch (error) {
+            console.error("Resend recovery OTP failed:", error);
+
+            resend.disabled = false;
+
+            showError(
+                error?.message || "Could not resend the verification code."
+            );
+        }
+    });
+
+    /* ---------- Submit ---------- */
+
+    form.addEventListener("submit", async event => {
         event.preventDefault();
-        message.hidden = true;
+
+        if (submitting) return;
+
+        clearError();
 
         if (newPassword.value.length < MIN_PASSWORD_LENGTH) {
             showError(
@@ -609,41 +861,165 @@ function securityPanel() {
         }
 
         if (newPassword.value !== confirmPassword.value) {
-            showError('Passwords do not match.');
+            showError("Passwords do not match.");
             return;
         }
 
+        submitting = true;
         submit.disabled = true;
-        submit.textContent = 'Updating...';
 
         try {
-            const { error } = await supabase.auth.updateUser({
-                password: newPassword.value
-            });
+            if (!otpSent) {
+                submit.textContent = "Sending OTP...";
 
-            if (error) throw error;
+                await sendOtp();
+
+                return;
+            }
+
+            if (!verified) {
+                submit.textContent = "Verifying...";
+
+                await verifyRecoveryOtp();
+            }
+
+            submit.textContent = "Updating password...";
+
+            await updatePassword();
 
             form.reset();
+
+            otpSent = false;
+            verified = false;
+
+            otpInput.disabled = false;
+            otpBox.hidden = true;
+            resend.hidden = true;
+
+            resetResend();
+
             strength.hidden = true;
-            newPassword.type = 'password';
-            confirmPassword.type = 'password';
-            toast('Password updated.');
-        } catch (err) {
-            console.error('Password update failed:', err);
+
+            newPassword.type = "password";
+            confirmPassword.type = "password";
+
+            showToggle.checked = false;
+
+            clearError();
+
+            toast("Password updated successfully.");
+
+        } catch (error) {
+            console.error("Password recovery failed:", error);
+
             showError(
-                err?.message || 'Could not update the password. Please try again.'
+                error?.message ||
+                "Could not complete password recovery. Please try again."
             );
+
         } finally {
+            submitting = false;
             submit.disabled = false;
-            submit.textContent = 'Update password';
+            submit.textContent = buttonText();
         }
     });
 
     return h(
-        'section',
-        { class: 'farmer-settings-panel' },
-        panelHeader('Security', 'Change the password you use to sign in'),
+        "section",
+        { class: "farmer-settings-panel" },
+
+        panelHeader(
+            "Security",
+            "Change the password you use to sign in"
+        ),
+
         form
+    );
+}
+
+/* ============================================================
+   SESSIONS PANEL
+   ============================================================ */
+
+function sessionsPanel(userId) {
+    const message = h("p", { class: "farmer-settings-msg error" });
+    message.hidden = true;
+
+    const button = h(
+        "button",
+        { class: "farmer-button farmer-button-secondary", type: "button" },
+        "Sign out other devices"
+    );
+
+    let resetTimer;
+
+    button.addEventListener("click", async () => {
+        if (button.dataset.confirm !== "true") {
+            button.dataset.confirm = "true";
+            button.textContent = "Click again to confirm";
+
+            resetTimer = setTimeout(() => {
+                delete button.dataset.confirm;
+                button.textContent = "Sign out other devices";
+            }, 4000);
+
+            return;
+        }
+
+        clearTimeout(resetTimer);
+        delete button.dataset.confirm;
+
+        message.hidden = true;
+        button.disabled = true;
+        button.textContent = "Signing out...";
+
+        try {
+            const { error } = await supabase.auth.signOut({
+                scope: "others"
+            });
+
+            if (error) throw error;
+
+            await writeFarmerAuthAudit(
+                'logout_others',
+                userId,
+                {
+                    event: 'Farmer signed out other sessions'
+                }
+            );
+
+            toast("Signed out of all other devices.");
+
+        } catch (error) {
+            console.error("Sign out of other devices failed:", error);
+
+            message.textContent =
+                error?.message ||
+                "Could not sign out other devices. Please try again.";
+
+            message.hidden = false;
+
+        } finally {
+            button.disabled = false;
+            button.textContent = "Sign out other devices";
+        }
+    });
+
+    return h(
+        "section",
+        { class: "farmer-settings-panel" },
+
+        panelHeader(
+            "Sessions",
+            "Sign out anywhere else your account is signed in"
+        ),
+
+        h(
+            "div",
+            { class: "farmer-settings-form" },
+            message,
+            h("div", { class: "farmer-settings-actions" }, button)
+        )
     );
 }
 
@@ -653,6 +1029,7 @@ async function renderSettings() {
     if (!settingsRoot) return;
 
     const load = async () => {
+        stopCooldownTimer();
         settingsRoot.replaceChildren(
             h('p', { class: 'muted' }, 'Loading settings...')
         );
@@ -672,7 +1049,8 @@ async function renderSettings() {
                         'div',
                         { class: 'farmer-settings-stack' },
                         appearancePanel(),
-                        securityPanel(),
+                        securityPanel(account.email, account.id),
+                        sessionsPanel(account.id)
                     )
                 )
             );
@@ -702,22 +1080,35 @@ function initializeLogout() {
     if (!logoutButton) return;
 
     logoutButton.addEventListener('click', async () => {
+        if (!currentUser || logoutButton.disabled) return;
+
         if (logoutLabel) logoutLabel.textContent = 'Logging out...';
 
         logoutButton.disabled = true;
 
-        const { error } = await supabase.auth.signOut();
+        try {
+            await writeFarmerAuthAudit(
+                'logout',
+                currentUser.id,
+                {
+                    event: 'Farmer logged out'
+                }
+            );
 
-        if (error) {
+            const { error } = await supabase.auth.signOut();
+
+            if (error) throw error;
+
+            window.location.replace('../../login.html');
+
+        } catch (error) {
             console.error('Logout error:', error);
 
             if (logoutLabel) logoutLabel.textContent = 'Log out';
 
             logoutButton.disabled = false;
-            return;
+            toast('Unable to log out. Please try again.');
         }
-
-        window.location.replace('../../login.html');
     });
 }
 
@@ -728,7 +1119,6 @@ async function initializeSettingsPage() {
     try {
         initializeLogout();
 
-        // Initialize Coming Soon links directly.
         document.querySelectorAll('[data-coming-soon]').forEach(link => {
             link.addEventListener('click', event => {
                 event.preventDefault();

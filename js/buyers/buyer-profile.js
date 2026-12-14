@@ -1,3 +1,4 @@
+
 import { supabase } from '../connection.js';
 
 import {
@@ -8,8 +9,23 @@ import {
 
 const TABLE_CART = 'buyer_cart_items';
 
+const MIN_PASSWORD_LENGTH = 15;
+const OTP_LENGTH = 6;
+const OTP_COOLDOWN = 60;
+
 const state = {
-    user: null
+    user: null,
+    otpSent: false,
+    verified: false,
+    submitting: false,
+    cooldown: null
+};
+
+const otp = {
+    box: null,
+    input: null,
+    resend: null,
+    strength: null
 };
 
 const el = {
@@ -147,6 +163,31 @@ function hideProfilePage() {
     }
 
     denied.hidden = false;
+}
+
+/* =========================================================
+   UNIVERSAL AUTH AUDIT
+========================================================= */
+
+async function writeAuthAudit(action, userId, newData = {}) {
+    if (!userId) {
+        console.error('Buyer auth audit skipped: User ID unavailable.');
+        return;
+    }
+
+    const { error } = await supabase.rpc('write_auth_audit', {
+        p_action: action,
+        p_target_user_id: userId,
+        p_old_data: {},
+        p_new_data: newData
+    });
+
+    if (error) {
+        console.error('Buyer auth audit failed:', {
+            action,
+            error
+        });
+    }
 }
 
 /* =========================================================
@@ -378,27 +419,265 @@ async function saveDetails(event) {
 }
 
 /* =========================================================
-   CHANGE PASSWORD
+   CHANGE PASSWORD (OTP-BASED PASSWORD RECOVERY)
 ========================================================= */
+
+function setVisible(node, visible) {
+    if (!node) return;
+
+    node.hidden = !visible;
+    node.style.display = visible ? '' : 'none';
+}
+
+function passwordStrength(password) {
+    const points = [
+        password.length >= MIN_PASSWORD_LENGTH,
+        password.length >= 20,
+        /[a-z]/.test(password) && /[A-Z]/.test(password),
+        /\d/.test(password),
+        /[^A-Za-z0-9]/.test(password)
+    ].filter(Boolean).length;
+
+    if (points <= 1) return { label: 'Weak', color: 'var(--error)' };
+    if (points <= 3) return { label: 'Fair', color: 'var(--warning)' };
+    if (points === 4) return { label: 'Good', color: 'var(--success)' };
+
+    return { label: 'Strong', color: 'var(--success)' };
+}
+
+function updateStrength() {
+    const password = el.newPassword.value;
+
+    setVisible(otp.strength, Boolean(password));
+
+    if (!password) return;
+
+    const result = passwordStrength(password);
+
+    otp.strength.textContent = `Password strength: ${result.label}`;
+    otp.strength.style.color = result.color;
+}
+
+function setPasswordsVisible(visible) {
+    const type = visible ? 'text' : 'password';
+
+    el.newPassword.type = type;
+    el.confirmPassword.type = type;
+}
+
+function passwordButtonText() {
+    if (!state.otpSent) return 'Send OTP';
+    if (state.verified) return 'Change password';
+
+    return 'Verify and change password';
+}
+
+function buildPasswordExtras() {
+    const form = el.passwordForm;
+    const confirmInput = el.confirmPassword;
+
+    if (!form || !el.newPassword || !confirmInput || !el.savePasswordBtn) {
+        return;
+    }
+
+    const newField = el.newPassword.parentElement;
+    const confirmField = confirmInput.parentElement;
+
+    const strength = document.createElement('small');
+    strength.className = 'profile-hint';
+    strength.setAttribute('aria-live', 'polite');
+
+    const showLabel = document.createElement('label');
+    showLabel.style.cssText =
+        'grid-column: 1 / -1; display: flex; align-items: center; gap: 8px;';
+
+    const showToggle = document.createElement('input');
+    showToggle.type = 'checkbox';
+    showToggle.addEventListener('change', () => {
+        setPasswordsVisible(showToggle.checked);
+    });
+    showLabel.append(showToggle, 'Show passwords');
+
+    const box = document.createElement('div');
+    box.className = 'profile-field profile-field-full';
+
+    const label = document.createElement('label');
+    label.htmlFor = 'passwordOtp';
+    label.textContent = 'Verification code (OTP)';
+
+    const input = document.createElement('input');
+    input.id = 'passwordOtp';
+    input.className = confirmInput.className;
+    input.type = 'text';
+    input.inputMode = 'numeric';
+    input.autocomplete = 'one-time-code';
+    input.maxLength = OTP_LENGTH;
+    input.placeholder = `Enter your ${OTP_LENGTH}-digit code`;
+
+    input.addEventListener('input', () => {
+        input.value = input.value.replace(/\D/g, '').slice(0, OTP_LENGTH);
+        setInvalid(input, false);
+    });
+
+    const resend = document.createElement('button');
+    resend.type = 'button';
+    resend.className = el.savePasswordBtn.className;
+    resend.textContent = 'Resend code';
+    resend.addEventListener('click', resendOtp);
+
+    box.append(label, input, resend);
+    newField.append(strength);
+    confirmField.after(showLabel, box);
+
+    el.newPassword.minLength = MIN_PASSWORD_LENGTH;
+    el.newPassword.placeholder = `At least ${MIN_PASSWORD_LENGTH} characters`;
+    el.newPassword.addEventListener('input', updateStrength);
+
+    Object.assign(otp, { box, input, resend, strength });
+
+    setVisible(strength, false);
+    setVisible(box, false);
+
+    el.savePasswordBtn.textContent = passwordButtonText();
+}
+
+function resetResend() {
+    window.clearInterval(state.cooldown);
+    state.cooldown = null;
+
+    otp.resend.disabled = false;
+    otp.resend.textContent = 'Resend code';
+}
+
+function startCooldown() {
+    let seconds = OTP_COOLDOWN;
+
+    resetResend();
+
+    otp.resend.disabled = true;
+    otp.resend.textContent = `Resend code (${seconds}s)`;
+
+    state.cooldown = window.setInterval(() => {
+        seconds -= 1;
+
+        if (seconds <= 0) {
+            resetResend();
+            return;
+        }
+
+        otp.resend.textContent = `Resend code (${seconds}s)`;
+    }, 1000);
+}
+
+async function sendOtp() {
+    const email = state.user?.email;
+
+    if (!email) {
+        throw new Error('Your account email address is unavailable.');
+    }
+
+    const { error } = await supabase.auth.resetPasswordForEmail(email);
+
+    if (error) throw error;
+
+    state.otpSent = true;
+    state.verified = false;
+
+    otp.input.value = '';
+    otp.input.disabled = false;
+    setVisible(otp.box, true);
+
+    startCooldown();
+
+    showToast('Verification code sent to your email.');
+}
+
+async function verifyRecoveryOtp() {
+    const code = otp.input.value.trim();
+
+    if (!new RegExp(`^\\d{${OTP_LENGTH}}$`).test(code)) {
+        setInvalid(otp.input, true);
+        otp.input.focus();
+
+        throw new Error(
+            `Enter the valid ${OTP_LENGTH}-digit verification code.`
+        );
+    }
+
+    const { error } = await supabase.auth.verifyOtp({
+        email: state.user.email,
+        token: code,
+        type: 'recovery'
+    });
+
+    if (error) {
+        console.error('Recovery OTP verification failed:', error);
+        setInvalid(otp.input, true);
+
+        throw new Error(
+            'Wrong or expired verification code. Please try again.'
+        );
+    }
+
+    state.verified = true;
+    otp.input.disabled = true;
+}
+
+async function resendOtp() {
+    if (!requirePermission('profile.password')) return;
+    if (state.submitting || otp.resend.disabled) return;
+
+    otp.resend.disabled = true;
+
+    try {
+        await sendOtp();
+        el.savePasswordBtn.textContent = passwordButtonText();
+    } catch (error) {
+        console.error('Resend recovery OTP failed:', error);
+
+        otp.resend.disabled = false;
+
+        showToast(
+            error?.message || 'Could not resend the verification code.',
+            'error'
+        );
+    }
+}
+
+function resetPasswordForm() {
+    el.passwordForm.reset();
+
+    state.otpSent = false;
+    state.verified = false;
+
+    otp.input.disabled = false;
+
+    resetResend();
+    setPasswordsVisible(false);
+    setVisible(otp.box, false);
+    setVisible(otp.strength, false);
+}
 
 async function changePassword(event) {
     event.preventDefault();
 
-    if (!requirePermission('profile.password.change')) return;
+    if (!requirePermission('profile.password')) return;
+    if (state.submitting || !otp.input) return;
 
     const password = el.newPassword.value;
     const confirmation = el.confirmPassword.value;
 
     [
         el.newPassword,
-        el.confirmPassword
+        el.confirmPassword,
+        otp.input
     ].forEach(input => setInvalid(input, false));
 
-    if (password.length < 8) {
+    if (password.length < MIN_PASSWORD_LENGTH) {
         setInvalid(el.newPassword, true);
 
         showToast(
-            'Password must be at least 8 characters.',
+            `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`,
             'error'
         );
 
@@ -415,19 +694,40 @@ async function changePassword(event) {
         return;
     }
 
-    const originalText = el.savePasswordBtn.textContent;
-
+    state.submitting = true;
     el.savePasswordBtn.disabled = true;
-    el.savePasswordBtn.textContent = 'Updating...';
 
     try {
-        const { error } = await supabase.auth.updateUser({
-            password
-        });
+        if (!state.otpSent) {
+            el.savePasswordBtn.textContent = 'Sending OTP...';
+            await sendOtp();
+            otp.input.focus();
+            return;
+        }
+
+        if (!state.verified) {
+            el.savePasswordBtn.textContent = 'Verifying...';
+            await verifyRecoveryOtp();
+        }
+
+        el.savePasswordBtn.textContent = 'Updating...';
+
+        const { error } = await supabase.auth.updateUser({ password });
 
         if (error) throw error;
 
-        el.passwordForm.reset();
+        // Record password change only after Supabase confirms success.
+        // The password itself is never included in the audit data.
+        await writeAuthAudit(
+            'password_changed',
+            state.user?.id,
+            {
+                method: 'email_otp_recovery',
+                role: 'buyer'
+            }
+        );
+
+        resetPasswordForm();
 
         showToast('Password updated.', 'success');
 
@@ -440,8 +740,9 @@ async function changePassword(event) {
         );
 
     } finally {
+        state.submitting = false;
         el.savePasswordBtn.disabled = false;
-        el.savePasswordBtn.textContent = originalText;
+        el.savePasswordBtn.textContent = passwordButtonText();
     }
 }
 
@@ -452,7 +753,7 @@ async function changePassword(event) {
 function applyProfilePermissions() {
     const canEdit = hasPermission('profile.edit');
     const canChangePassword = hasPermission(
-        'profile.password.change'
+        'profile.password'
     );
 
     if (el.detailsForm) {
@@ -490,8 +791,10 @@ function bindEvents() {
 
     if (
         el.passwordForm &&
-        hasPermission('profile.password.change')
+        hasPermission('profile.password')
     ) {
+        buildPasswordExtras();
+
         el.passwordForm.addEventListener(
             'submit',
             changePassword

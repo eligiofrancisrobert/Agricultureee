@@ -1,3 +1,4 @@
+
 import { supabase } from "../connection.js";
 
 // ---------- THEME ----------
@@ -360,6 +361,34 @@ function noticeModal(title, message) {
     okButton.focus();
 }
 
+// ---------- AUTH AUDIT LOGGING ----------
+
+async function writeFarmerAuthAudit(action, userId) {
+    if (!userId) return;
+
+    const { error } = await supabase.rpc(
+        "write_auth_audit",
+        {
+            p_action: action,
+            p_target_user_id: userId,
+            p_old_data: {},
+            p_new_data: {
+                role: "farmer",
+                event: action === "logout"
+                    ? "Farmer logged out"
+                    : action
+            }
+        }
+    );
+
+    if (error) {
+        console.error(
+            "Farmer auth audit logging failed:",
+            error
+        );
+    }
+}
+
 // ---------- LOGOUT ----------
 
 async function logout() {
@@ -369,6 +398,16 @@ async function logout() {
     logoutButton.textContent = "Logging out...";
 
     try {
+        // Record logout before ending the authenticated session.
+        try {
+            await writeFarmerAuthAudit("logout", currentUser.id);
+        } catch (auditError) {
+            console.error(
+                "Farmer logout audit request failed:",
+                auditError
+            );
+        }
+
         const { error } = await supabase.auth.signOut();
 
         if (error) throw error;

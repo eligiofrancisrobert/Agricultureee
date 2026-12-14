@@ -6,7 +6,6 @@ const emailInput = document.getElementById("email");
 const message = document.getElementById("message");
 const resetButton = document.getElementById("resetButton");
 
-/** Display the recovery result. */
 function showMessage(text, isError = false) {
     message.textContent = text;
     message.hidden = false;
@@ -15,21 +14,17 @@ function showMessage(text, isError = false) {
     message.style.color = isError ? "#A12622" : "#35452D";
 }
 
-/** Get the correct reset-password URL for the current environment. */
 function getResetRedirectUrl() {
     const hostname = window.location.hostname;
 
-    // Local development
     if (hostname === "127.0.0.1" || hostname === "localhost") {
         return "http://127.0.0.1:5500/html/reset-password.html";
     }
 
-    // GitHub Pages
     if (hostname === "eligiofrancisrobert.github.io") {
         return "https://eligiofrancisrobert.github.io/Tanikala/html/reset-password.html";
     }
 
-    // Vercel production
     if (hostname === "tanikala.vercel.app") {
         return "https://tanikala.vercel.app/html/reset-password.html";
     }
@@ -37,7 +32,6 @@ function getResetRedirectUrl() {
     throw new Error("Unsupported application domain.");
 }
 
-/** Send the Supabase password recovery email. */
 form.addEventListener("submit", async (event) => {
     event.preventDefault();
 
@@ -59,24 +53,18 @@ form.addEventListener("submit", async (event) => {
     message.hidden = true;
 
     try {
-        const redirectTo = getResetRedirectUrl();
+        const redirectUrl = getResetRedirectUrl();
 
-        const { error } = await supabase.auth.resetPasswordForEmail(
-            email,
-            {
-                redirectTo
-            }
-        );
+        const { error } = await supabase.auth.resetPasswordForEmail(email);
 
         if (error) {
             throw error;
         }
 
-        showMessage(
-            "If an account exists with that email, a password reset link has been sent. Please check your inbox and spam folder."
-        );
+        const destination = new URL(redirectUrl);
+        destination.searchParams.set("email", email);
 
-        form.reset();
+        window.location.assign(destination.toString());
 
     } catch (error) {
         console.error("Password recovery error:", error);
@@ -84,7 +72,7 @@ form.addEventListener("submit", async (event) => {
         showMessage(
             error.message === "Unsupported application domain."
                 ? "This application domain is not configured for password recovery."
-                : "Unable to send the recovery email. Please try again later.",
+                : "Unable to send the verification code. Please try again later.",
             true
         );
 
@@ -92,7 +80,7 @@ form.addEventListener("submit", async (event) => {
         resetButton.disabled = false;
 
         if (buttonText) {
-            buttonText.textContent = "Send reset link";
+            buttonText.textContent = "Send verification code";
         }
     }
 });

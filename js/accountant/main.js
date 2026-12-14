@@ -9,9 +9,12 @@ import { supabase } from "../connection.js";
 const THEME_KEY = "theme";
 const LOGIN_URL = "../../login.html";
 const ACCOUNTANT_ROLE = "accountant";
+const IDLE_LIMIT_MS = 15 * 60 * 1000;
+const ACTIVITY_KEY = "acc-last-activity";
 
 let currentPermissions = new Map();
 let permissionsLoaded = false;
+let currentAccountantUserId = null;
 
 /* ============ THEME ============ */
 
@@ -96,9 +99,15 @@ export function formatDate(value) {
 }
 
 export function showToast(message, type = "success") {
-    const stack = document.getElementById("toastStack");
+    let stack = document.getElementById("toastStack");
 
-    if (!stack) return;
+    if (!stack) {
+        stack = document.createElement("div");
+        stack.id = "toastStack";
+        stack.style.cssText =
+            "position:fixed;right:24px;bottom:24px;z-index:9999";
+        document.body.appendChild(stack);
+    }
 
     const toast = document.createElement("div");
 
@@ -116,12 +125,53 @@ export function showToast(message, type = "success") {
     setTimeout(() => toast.remove(), 4000);
 }
 
-/* ============ PERMISSIONS ============ */
+/* ============ AUDIT LOGGING ============ */
 
 /**
- * Load Accountant role defaults and individual overrides.
- * Individual user_permissions take priority over role_permissions.
+ * Must run while the current user is still authenticated.
+ * Audit failure must never prevent logout.
  */
+async function writeAccountantAuthAudit(
+    action,
+    userId = currentAccountantUserId,
+    details = {}
+) {
+    if (!userId) {
+        console.error("Audit logging skipped: missing accountant user ID.");
+        return false;
+    }
+
+    try {
+        const { error } = await supabase.rpc(
+            "accountant_write_auth_audit",
+            {
+                p_action: action,
+                p_target_user_id: userId,
+                p_old_data: {},
+                p_new_data: {
+                    role: ACCOUNTANT_ROLE,
+                    ...details,
+                    recorded_at: new Date().toISOString()
+                }
+            }
+        );
+
+        if (error) throw error;
+
+        console.info("Accountant audit recorded:", action);
+        return true;
+
+    } catch (error) {
+        console.error(
+            `Unable to record accountant audit (${action}):`,
+            error
+        );
+        return false;
+    }
+}
+
+/* ============ PERMISSIONS ============ */
+
 async function loadAccountantPermissions(userId) {
     const [roleResult, userResult] = await Promise.all([
         supabase
@@ -135,13 +185,8 @@ async function loadAccountantPermissions(userId) {
             .eq("user_id", userId)
     ]);
 
-    if (roleResult.error) {
-        throw roleResult.error;
-    }
-
-    if (userResult.error) {
-        throw userResult.error;
-    }
+    if (roleResult.error) throw roleResult.error;
+    if (userResult.error) throw userResult.error;
 
     const roleDefaults = new Map(
         (roleResult.data || []).map(item => [
@@ -159,7 +204,6 @@ async function loadAccountantPermissions(userId) {
 
     currentPermissions = new Map(roleDefaults);
 
-    // Individual permissions override role defaults.
     for (const [key, allowed] of individualOverrides) {
         currentPermissions.set(key, allowed);
     }
@@ -175,10 +219,6 @@ async function loadAccountantPermissions(userId) {
     return currentPermissions;
 }
 
-/**
- * Check whether the current Accountant has a permission.
- * Returns false when permissions have not been loaded.
- */
 export function hasPermission(permissionKey) {
     if (!permissionsLoaded || !permissionKey) {
         return false;
@@ -187,9 +227,6 @@ export function hasPermission(permissionKey) {
     return currentPermissions.get(permissionKey) === true;
 }
 
-/**
- * Check multiple permissions.
- */
 export function hasAnyPermission(permissionKeys = []) {
     return permissionKeys.some(key => hasPermission(key));
 }
@@ -198,16 +235,10 @@ export function hasAllPermissions(permissionKeys = []) {
     return permissionKeys.every(key => hasPermission(key));
 }
 
-/**
- * Return the effective permission map.
- */
 export function getAccountantPermissions() {
     return new Map(currentPermissions);
 }
 
-/**
- * Prevent unauthorized page actions.
- */
 export function requirePermission(permissionKey) {
     if (hasPermission(permissionKey)) {
         return true;
@@ -221,16 +252,6 @@ export function requirePermission(permissionKey) {
     return false;
 }
 
-/**
- * Hide or disable interface elements based on permission.
- *
- * Example:
- * applyPermissionVisibility();
- *
- * Elements:
- * data-permission="sales_records.create"
- * data-permission-action="hide"
- */
 export function applyPermissionVisibility(container = document) {
     container.querySelectorAll("[data-permission]").forEach(element => {
         const permissionKey = element.dataset.permission;
@@ -299,6 +320,15 @@ function setupLogout() {
         button.textContent = "Logging out...";
 
         try {
+            const userId = currentAccountantUserId;
+
+            // Record the logout before destroying the session.
+            await writeAccountantAuthAudit(
+                "logout",
+                userId,
+                { logout_type: "manual" }
+            );
+
             const { error } = await supabase.auth.signOut();
 
             if (error) throw error;
@@ -348,10 +378,93 @@ function setupSessionGuard() {
         if (event === "SIGNED_OUT") {
             currentPermissions.clear();
             permissionsLoaded = false;
+            currentAccountantUserId = null;
 
             window.location.replace(LOGIN_URL);
         }
     });
+}
+
+/* ============ IDLE TIMEOUT ============ */
+
+let idleTimer = null;
+
+function setupIdleTimeout(user) {
+    if (idleTimer) return true;
+
+    const readStored = () => {
+        try {
+            return Number(localStorage.getItem(ACTIVITY_KEY)) || 0;
+        } catch {
+            return 0;
+        }
+    };
+
+    let lastActivity = Date.parse(user.last_sign_in_at) || Date.now();
+    let loggingOut = false;
+
+    const isExpired = () =>
+        Date.now() - Math.max(lastActivity, readStored()) >= IDLE_LIMIT_MS;
+
+    const save = () => {
+        lastActivity = Date.now();
+
+        try {
+            localStorage.setItem(ACTIVITY_KEY, String(lastActivity));
+        } catch {
+            // Ignore blocked storage.
+        }
+    };
+
+    const logout = async () => {
+        if (loggingOut) return;
+
+        loggingOut = true;
+        clearInterval(idleTimer);
+        idleTimer = null;
+
+        try {
+            await writeAccountantAuthAudit(
+                "idle_logout",
+                user.id,
+                { logout_type: "idle_timeout" }
+            );
+
+            const { error } = await supabase.auth.signOut({
+                scope: "local"
+            });
+
+            if (error) throw error;
+
+        } catch (error) {
+            console.error("Idle logout failed:", error);
+        } finally {
+            window.location.replace(LOGIN_URL);
+        }
+    };
+
+    if (isExpired()) {
+        logout();
+        return false;
+    }
+
+    save();
+
+    ["click", "keydown", "mousemove", "scroll", "touchstart"].forEach(name => {
+        window.addEventListener(name, () => {
+            if (isExpired()) {
+                logout();
+            } else if (Date.now() - lastActivity > 5000) {
+                save();
+            }
+        }, { capture: true, passive: true });
+    });
+
+    idleTimer = setInterval(() => {
+        if (isExpired()) logout();
+    }, 10000);
+
+    return true;
 }
 
 /* ============ ACCESS DENIED ============ */
@@ -373,10 +486,6 @@ function showAccessDenied(message = "Your account is not authorized to access th
 
 /* ============ PAGE INIT ============ */
 
-/**
- * Verify active Accountant account and load permissions.
- * Returns { user, profile, permissions } or null.
- */
 export async function initAccountantPage() {
     initializeTheme();
     setupLogout();
@@ -384,6 +493,7 @@ export async function initAccountantPage() {
 
     currentPermissions.clear();
     permissionsLoaded = false;
+    currentAccountantUserId = null;
 
     try {
         const {
@@ -395,6 +505,8 @@ export async function initAccountantPage() {
             window.location.replace(LOGIN_URL);
             return null;
         }
+
+        currentAccountantUserId = user.id;
 
         const { data: profile, error: profileError } = await supabase
             .from("profiles")
@@ -430,7 +542,8 @@ export async function initAccountantPage() {
             return null;
         }
 
-        // Load permissions before exposing the page.
+        if (!setupIdleTimeout(user)) return null;
+
         await loadAccountantPermissions(user.id);
 
         setupHeader(user);

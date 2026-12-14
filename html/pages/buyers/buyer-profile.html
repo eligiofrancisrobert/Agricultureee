@@ -240,24 +240,24 @@
             <form class="profile-panel" id="passwordForm" novalidate>
               <div class="profile-panel-header">
                 <h3>Change password</h3>
-                <p>Use at least 8 characters.</p>
+                <p>Use at least 15 characters. We will email you a verification code.</p>
               </div>
 
               <div class="profile-grid">
                 <div class="profile-field">
                   <label for="newPassword">New password</label>
-                  <input type="password" id="newPassword" name="newPassword" autocomplete="new-password" minlength="8">
+                  <input type="password" id="newPassword" name="newPassword" autocomplete="new-password" minlength="15">
                 </div>
 
                 <div class="profile-field">
                   <label for="confirmPassword">Confirm password</label>
                   <input type="password" id="confirmPassword" name="confirmPassword" autocomplete="new-password"
-                    minlength="8">
+                    minlength="15">
                 </div>
               </div>
 
               <div class="profile-actions">
-                <button type="submit" class="profile-save-btn" id="savePasswordBtn">Update password</button>
+                <button type="submit" class="profile-save-btn" id="savePasswordBtn">Send OTP</button>
               </div>
             </form>
 

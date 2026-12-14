@@ -1,10 +1,20 @@
+
 import { supabase } from '../connection.js';
 import { h, toast } from '../admin/ui.js';
 
-const MIN_PASSWORD_LENGTH = 8;
+const MIN_PASSWORD_LENGTH = 15;
+const OTP_LENGTH = 6;
+const OTP_COOLDOWN = 60;
+
+let cooldownTimer = null;
+
+const stopCooldownTimer = () => {
+    clearInterval(cooldownTimer);
+    cooldownTimer = null;
+};
 
 /* ---------- Data ---------- */
-/** Read the current Supabase Auth email and account timestamps. */
+
 async function loadAccount() {
     const {
         data: { user },
@@ -14,6 +24,7 @@ async function loadAccount() {
     if (error) throw error;
 
     return {
+        userId: user?.id || null,
         email: user?.email || '',
         createdAt: user?.created_at || '',
         lastSignIn: user?.last_sign_in_at || ''
@@ -21,6 +32,29 @@ async function loadAccount() {
 }
 
 /* ---------- Helpers ---------- */
+
+async function writeAuthAudit(action, targetUserId, oldData = {}, newData = {}) {
+    if (!targetUserId) {
+        console.warn(`Auth audit skipped: missing user ID for ${action}.`);
+        return;
+    }
+
+    try {
+        const { error } = await supabase.rpc('write_auth_audit', {
+            p_action: action,
+            p_target_user_id: targetUserId,
+            p_old_data: oldData,
+            p_new_data: newData
+        });
+
+        if (error) {
+            console.error(`Warehouse Officer auth audit failed (${action}):`, error);
+        }
+    } catch (error) {
+        console.error(`Warehouse Officer auth audit exception (${action}):`, error);
+    }
+}
+
 const initials = (name) =>
     (name || 'WO')
         .split(/\s+/)
@@ -55,12 +89,10 @@ const formatDateTime = (value) => {
         : '';
 };
 
-// Advisory only: it never blocks saving a password that meets the minimum.
-/** Calculate the advisory password meter score and presentation values. */
 function passwordStrength(password) {
     const points = [
         password.length >= MIN_PASSWORD_LENGTH,
-        password.length >= 12,
+        password.length >= 20,
         /[a-z]/.test(password) && /[A-Z]/.test(password),
         /\d/.test(password),
         /[^A-Za-z0-9]/.test(password)
@@ -90,6 +122,7 @@ const panelHeader = (title, subtitle, extra = '') =>
     );
 
 /* ---------- Panels ---------- */
+
 function profilePanel(staff, farm, account) {
     const name = staff?.full_name?.trim() || 'Warehouse Officer';
     const isActive = Number(staff?.status_id) === 1;
@@ -164,7 +197,12 @@ function appearancePanel() {
         const next = toggle.checked ? 'dark' : 'light';
 
         html.dataset.theme = next;
-        localStorage.setItem('theme', next);
+
+        try {
+            localStorage.setItem('theme', next);
+        } catch (error) {
+            console.warn('Unable to save theme preference:', error);
+        }
     });
 
     return h(
@@ -189,46 +227,50 @@ function appearancePanel() {
     );
 }
 
-function securityPanel() {
-    const message = h('p', { class: 'wo-settings-msg error' });
+/* ============================================================
+   SECURITY PANEL
+   OTP-BASED PASSWORD RECOVERY
+   ============================================================ */
+
+function securityPanel(email, userId) {
+    const message = h("p", { class: "wo-settings-msg error" });
     message.hidden = true;
 
-    const newPassword = h('input', {
-        class: 'wo-form-input',
-        id: 'woNewPassword',
-        type: 'password',
-        autocomplete: 'new-password',
+    const newPassword = h("input", {
+        class: "wo-form-input",
+        id: "woNewPassword",
+        type: "password",
+        autocomplete: "new-password",
         placeholder: `At least ${MIN_PASSWORD_LENGTH} characters`
     });
 
-    const confirmPassword = h('input', {
-        class: 'wo-form-input',
-        id: 'woConfirmPassword',
-        type: 'password',
-        autocomplete: 'new-password',
-        placeholder: 'Re-enter the new password'
+    const confirmPassword = h("input", {
+        class: "wo-form-input",
+        id: "woConfirmPassword",
+        type: "password",
+        autocomplete: "new-password",
+        placeholder: "Re-enter the new password"
     });
 
     const submit = h(
-        'button',
-        { class: 'wo-button', type: 'submit' },
-        'Update password'
+        "button",
+        { class: "wo-button", type: "submit" },
+        "Send OTP"
     );
 
-    // Strength meter (advisory only).
-    const strengthFill = h('div', { class: 'wo-strength-fill' });
-    const strengthText = h('small', {});
+    const strengthFill = h("div", { class: "wo-strength-fill" });
+    const strengthText = h("small", {});
 
     const strength = h(
-        'div',
-        { class: 'wo-strength', 'aria-live': 'polite' },
-        h('div', { class: 'wo-strength-bar' }, strengthFill),
+        "div",
+        { class: "wo-strength", "aria-live": "polite" },
+        h("div", { class: "wo-strength-bar" }, strengthFill),
         strengthText
     );
 
     strength.hidden = true;
 
-    newPassword.addEventListener('input', () => {
+    newPassword.addEventListener("input", () => {
         if (!newPassword.value) {
             strength.hidden = true;
             return;
@@ -242,54 +284,254 @@ function securityPanel() {
         strengthText.textContent = `Password strength: ${result.label}`;
     });
 
-    // Show / hide both password fields.
-    const showToggle = h('input', {
-        type: 'checkbox',
-        id: 'woShowPasswords'
+    const showToggle = h("input", {
+        type: "checkbox",
+        id: "woShowPasswords"
     });
 
-    showToggle.addEventListener('change', () => {
-        const type = showToggle.checked ? 'text' : 'password';
+    showToggle.addEventListener("change", () => {
+        const type = showToggle.checked ? "text" : "password";
 
         newPassword.type = type;
         confirmPassword.type = type;
     });
 
-    const showError = (text) => {
+    /* ---------- OTP State ---------- */
+
+    let otpSent = false;
+    let verified = false;
+    let submitting = false;
+
+    const otpInput = h("input", {
+        class: "wo-form-input",
+        id: "woOtp",
+        type: "text",
+        inputmode: "numeric",
+        autocomplete: "one-time-code",
+        maxlength: String(OTP_LENGTH),
+        placeholder: `Enter your ${OTP_LENGTH}-digit verification code`
+    });
+
+    otpInput.addEventListener("input", () => {
+        otpInput.value = otpInput.value
+            .replace(/\D/g, "")
+            .slice(0, OTP_LENGTH);
+    });
+
+    const resend = h(
+        "button",
+        {
+            class: "wo-button wo-button-secondary",
+            type: "button"
+        },
+        "Resend code"
+    );
+
+    const otpBox = h(
+        "div",
+        { class: "wo-settings-form-field" },
+        h("label", { for: "woOtp" }, "Verification code (OTP)"),
+        otpInput,
+        resend
+    );
+
+    otpBox.hidden = true;
+    resend.hidden = true;
+
+    const buttonText = () => {
+        if (!otpSent) return "Send OTP";
+        if (verified) return "Change password";
+        return "Verify and change password";
+    };
+
+    /* ---------- Message Helper ---------- */
+
+    const showError = text => {
         message.textContent = text;
         message.hidden = false;
     };
 
+    const clearError = () => {
+        message.textContent = "";
+        message.hidden = true;
+    };
+
+    /* ---------- Cooldown ---------- */
+
+    const resetResend = () => {
+        stopCooldownTimer();
+
+        resend.disabled = false;
+        resend.textContent = "Resend code";
+    };
+
+    const startCooldown = () => {
+        let seconds = OTP_COOLDOWN;
+
+        stopCooldownTimer();
+
+        resend.disabled = true;
+        resend.textContent = `Resend code (${seconds}s)`;
+
+        cooldownTimer = setInterval(() => {
+            seconds -= 1;
+
+            if (seconds <= 0) {
+                resetResend();
+                return;
+            }
+
+            resend.textContent = `Resend code (${seconds}s)`;
+        }, 1000);
+    };
+
+    /* ---------- Send Recovery OTP ---------- */
+
+    const sendOtp = async () => {
+        if (!email) {
+            throw new Error("Your account email address is unavailable.");
+        }
+
+        const { error } = await supabase.auth.resetPasswordForEmail(email);
+
+        if (error) throw error;
+
+        otpSent = true;
+        verified = false;
+
+        otpBox.hidden = false;
+        resend.hidden = false;
+
+        otpInput.value = "";
+        otpInput.disabled = false;
+
+        startCooldown();
+
+        toast("Verification code sent to your email.");
+    };
+
+    /* ---------- Verify Recovery OTP ---------- */
+
+    const verifyRecoveryOtp = async () => {
+        const code = otpInput.value.trim();
+
+        if (!new RegExp(`^\\d{${OTP_LENGTH}}$`).test(code)) {
+            throw new Error(
+                `Enter the valid ${OTP_LENGTH}-digit verification code.`
+            );
+        }
+
+        const { error } = await supabase.auth.verifyOtp({
+            email,
+            token: code,
+            type: "recovery"
+        });
+
+        if (error) {
+            console.error("Recovery OTP verification failed:", error);
+
+            throw new Error(
+                "Wrong or expired verification code. Please try again."
+            );
+        }
+
+        verified = true;
+        otpInput.disabled = true;
+
+        toast("Verification successful.");
+    };
+
+    /* ---------- Update Password ---------- */
+
+    const updatePassword = async () => {
+        if (!verified) {
+            throw new Error("Please verify your email code first.");
+        }
+
+        const { error } = await supabase.auth.updateUser({
+            password: newPassword.value
+        });
+
+        if (error) throw error;
+
+        await writeAuthAudit(
+            'password_changed',
+            userId,
+            {},
+            {
+                role: 'warehouse_officer',
+                method: 'email_otp_recovery'
+            }
+        );
+    };
+
+    /* ---------- Form ---------- */
+
     const form = h(
-        'form',
-        { class: 'wo-settings-form', novalidate: '' },
+        "form",
+        { class: "wo-settings-form", novalidate: "" },
+
         h(
-            'div',
-            { class: 'wo-settings-form-field' },
-            h('label', { for: 'woNewPassword' }, 'New password'),
+            "div",
+            { class: "wo-settings-form-field" },
+            h("label", { for: "woNewPassword" }, "New password"),
             newPassword
         ),
+
         strength,
+
         h(
-            'div',
-            { class: 'wo-settings-form-field' },
-            h('label', { for: 'woConfirmPassword' }, 'Confirm new password'),
+            "div",
+            { class: "wo-settings-form-field" },
+            h("label", { for: "woConfirmPassword" }, "Confirm new password"),
             confirmPassword
         ),
+
         h(
-            'label',
-            { for: 'woShowPasswords', class: 'wo-show-passwords' },
+            "label",
+            { for: "woShowPasswords", class: "wo-show-passwords" },
             showToggle,
-            'Show passwords'
+            "Show passwords"
         ),
+
+        otpBox,
+
         message,
-        h('div', { class: 'wo-settings-actions' }, submit)
+
+        h("div", { class: "wo-settings-actions" }, submit)
     );
 
-    /** Validate and submit the new password with Supabase Auth. */
-    form.addEventListener('submit', async (event) => {
+    /* ---------- Resend OTP ---------- */
+
+    resend.addEventListener("click", async () => {
+        if (submitting || resend.disabled) return;
+
+        clearError();
+
+        resend.disabled = true;
+
+        try {
+            await sendOtp();
+            submit.textContent = buttonText();
+        } catch (error) {
+            console.error("Resend recovery OTP failed:", error);
+
+            resend.disabled = false;
+
+            showError(
+                error?.message || "Could not resend the verification code."
+            );
+        }
+    });
+
+    /* ---------- Submit ---------- */
+
+    form.addEventListener("submit", async event => {
         event.preventDefault();
-        message.hidden = true;
+
+        if (submitting) return;
+
+        clearError();
 
         if (newPassword.value.length < MIN_PASSWORD_LENGTH) {
             showError(
@@ -299,101 +541,175 @@ function securityPanel() {
         }
 
         if (newPassword.value !== confirmPassword.value) {
-            showError('Passwords do not match.');
+            showError("Passwords do not match.");
             return;
         }
 
+        submitting = true;
         submit.disabled = true;
-        submit.textContent = 'Updating...';
 
         try {
-            const { error } = await supabase.auth.updateUser({
-                password: newPassword.value
-            });
+            if (!otpSent) {
+                submit.textContent = "Sending OTP...";
 
-            if (error) throw error;
+                await sendOtp();
+
+                return;
+            }
+
+            if (!verified) {
+                submit.textContent = "Verifying...";
+
+                await verifyRecoveryOtp();
+            }
+
+            submit.textContent = "Updating password...";
+
+            await updatePassword();
 
             form.reset();
+
+            otpSent = false;
+            verified = false;
+
+            otpInput.disabled = false;
+            otpBox.hidden = true;
+            resend.hidden = true;
+
+            resetResend();
+
             strength.hidden = true;
-            newPassword.type = 'password';
-            confirmPassword.type = 'password';
-            toast('Password updated.');
-        } catch (err) {
-            console.error('Password update failed:', err);
+
+            newPassword.type = "password";
+            confirmPassword.type = "password";
+
+            showToggle.checked = false;
+
+            clearError();
+
+            toast("Password updated successfully.");
+
+        } catch (error) {
+            console.error("Password recovery failed:", error);
+
             showError(
-                err?.message || 'Could not update the password. Please try again.'
+                error?.message ||
+                "Could not complete password recovery. Please try again."
             );
+
         } finally {
+            submitting = false;
             submit.disabled = false;
-            submit.textContent = 'Update password';
+            submit.textContent = buttonText();
         }
     });
 
     return h(
-        'section',
-        { class: 'wo-settings-panel' },
-        panelHeader('Security', 'Change the password you use to sign in'),
+        "section",
+        { class: "wo-settings-panel" },
+
+        panelHeader(
+            "Security",
+            "Change the password you use to sign in"
+        ),
+
         form
     );
 }
 
-function sessionsPanel() {
-    const message = h('p', { class: 'wo-settings-msg error' });
+/* ============================================================
+   SESSIONS PANEL
+   ============================================================ */
+
+function sessionsPanel(userId) {
+    const message = h("p", { class: "wo-settings-msg error" });
     message.hidden = true;
 
     const button = h(
-        'button',
-        { class: 'wo-button wo-button-secondary', type: 'button' },
-        'Sign out other devices'
+        "button",
+        { class: "wo-button wo-button-secondary", type: "button" },
+        "Sign out other devices"
     );
 
-    button.addEventListener('click', async () => {
-        if (
-            !window.confirm(
-                'Sign out of all other devices? You will stay signed in here.'
-            )
-        ) {
+    let resetTimer;
+
+    button.addEventListener("click", async () => {
+        if (button.dataset.confirm !== "true") {
+            button.dataset.confirm = "true";
+            button.textContent = "Click again to confirm";
+
+            resetTimer = setTimeout(() => {
+                delete button.dataset.confirm;
+                button.textContent = "Sign out other devices";
+            }, 4000);
+
             return;
         }
 
+        clearTimeout(resetTimer);
+        delete button.dataset.confirm;
+
         message.hidden = true;
         button.disabled = true;
-        button.textContent = 'Signing out...';
+        button.textContent = "Signing out...";
 
         try {
-            // "others" keeps the current session active.
-            const { error } = await supabase.auth.signOut({ scope: 'others' });
+            const { error } = await supabase.auth.signOut({
+                scope: "others"
+            });
 
             if (error) throw error;
 
-            toast('Signed out of all other devices.');
-        } catch (err) {
-            console.error('Sign out of other devices failed:', err);
+            await writeAuthAudit(
+                'logout_others',
+                userId,
+                {},
+                {
+                    role: 'warehouse_officer',
+                    scope: 'others'
+                }
+            );
+
+            toast("Signed out of all other devices.");
+
+        } catch (error) {
+            console.error("Sign out of other devices failed:", error);
+
             message.textContent =
-                err?.message || 'Could not sign out other devices. Please try again.';
+                error?.message ||
+                "Could not sign out other devices. Please try again.";
+
             message.hidden = false;
+
         } finally {
             button.disabled = false;
-            button.textContent = 'Sign out other devices';
+            button.textContent = "Sign out other devices";
         }
     });
 
     return h(
-        'section',
-        { class: 'wo-settings-panel' },
-        panelHeader('Sessions', 'Sign out anywhere else your account is signed in'),
+        "section",
+        { class: "wo-settings-panel" },
+
+        panelHeader(
+            "Sessions",
+            "Sign out anywhere else your account is signed in"
+        ),
+
         h(
-            'div',
-            { class: 'wo-settings-form' },
+            "div",
+            { class: "wo-settings-form" },
             message,
-            h('div', { class: 'wo-settings-actions' }, button)
+            h("div", { class: "wo-settings-actions" }, button)
         )
     );
 }
 
 /* ---------- Page ---------- */
-/** Render profile, appearance, security, and session settings panels. */
+
 export async function render(root, ctx) {
+    stopCooldownTimer();
+
     const page = h('section', { class: 'wo-settings' });
 
     const heading = h(
@@ -423,8 +739,8 @@ export async function render(root, ctx) {
                         'div',
                         { class: 'wo-settings-stack' },
                         appearancePanel(),
-                        securityPanel(),
-                        sessionsPanel()
+                        securityPanel(account.email, account.userId),
+                        sessionsPanel(account.userId)
                     )
                 )
             );
@@ -449,4 +765,6 @@ export async function render(root, ctx) {
     await load();
 }
 
-export function cleanup() {}
+export function cleanup() {
+    stopCooldownTimer();
+}

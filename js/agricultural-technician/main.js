@@ -1,4 +1,3 @@
-
 import { supabase } from '../connection.js';
 import { h, toast } from '../admin/ui.js';
 import { initSidebarMenu } from './responsive.js';
@@ -46,6 +45,31 @@ let authorized = false;
 let checking = false;
 let activeViewModule = null;
 let viewRequest = 0;
+
+// ============================================================
+// AUTH AUDIT
+// ============================================================
+
+async function writeAuthAudit(action, userId, newData = {}) {
+    if (!userId) {
+        console.error('Auth audit skipped: User ID is unavailable.');
+        return;
+    }
+
+    const { error } = await supabase.rpc('write_auth_audit', {
+        p_action: action,
+        p_target_user_id: userId,
+        p_old_data: {},
+        p_new_data: newData
+    });
+
+    if (error) {
+        console.error('Agricultural Technician auth audit failed:', {
+            action,
+            error
+        });
+    }
+}
 
 // ============================================================
 // ROUTING
@@ -272,7 +296,6 @@ async function boot() {
                 .toUpperCase();
         }
 
-        // Load role defaults and individual overrides.
         await loadPermissions(true);
 
         console.log(
@@ -389,6 +412,15 @@ function setupChrome() {
 
             try {
                 await cleanupCurrentView();
+
+                // Log the logout before ending the authenticated session.
+                await writeAuthAudit(
+                    'logout',
+                    ctx.staff?.user_id,
+                    {
+                        role: 'agricultural_technician'
+                    }
+                );
 
                 const { error } = await supabase.auth.signOut();
 

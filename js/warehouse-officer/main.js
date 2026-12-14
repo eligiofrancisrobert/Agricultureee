@@ -46,6 +46,38 @@ let checking = false;
 let activeViewModule = null;
 let permissionState = new Map();
 
+// ============================================================
+// AUTH AUDIT
+// ============================================================
+
+async function writeAuthAudit(action, targetUserId, oldData = {}, newData = {}) {
+    if (!targetUserId) {
+        console.warn('WO auth audit skipped: missing user ID.');
+        return;
+    }
+
+    try {
+        const { error } = await supabase.rpc('write_auth_audit', {
+            p_action: action,
+            p_target_user_id: targetUserId,
+            p_old_data: oldData,
+            p_new_data: newData
+        });
+
+        if (error) {
+            console.error('WO auth audit failed:', {
+                action,
+                error
+            });
+        }
+    } catch (error) {
+        console.error('WO auth audit exception:', {
+            action,
+            error
+        });
+    }
+}
+
 const route = () => {
     const name = location.hash.slice(1).split('/')[0];
     return TITLES[name] ? name : 'dashboard';
@@ -435,6 +467,16 @@ function setupChrome() {
             cleanupNotifications();
 
             try {
+                // Record logout while the session is still authenticated.
+                await writeAuthAudit(
+                    'logout',
+                    ctx.staff?.user_id,
+                    {},
+                    {
+                        role: 'warehouse_officer'
+                    }
+                );
+
                 const { error } = await supabase.auth.signOut();
 
                 if (error) throw error;

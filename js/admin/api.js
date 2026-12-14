@@ -103,6 +103,31 @@ export async function requireAdmin() {
 }
 
 export async function logout() {
+    const {
+        data: { user },
+        error: userError
+    } = await supabase.auth.getUser();
+
+    if (userError) throw userError;
+
+    if (user) {
+        const { error: auditError } = await supabase.rpc(
+            'write_auth_audit',
+            {
+                p_action: 'logout',
+                p_target_user_id: user.id,
+                p_old_data: {},
+                p_new_data: {
+                    event: 'User logged out'
+                }
+            }
+        );
+
+        if (auditError) {
+            console.error('Logout audit logging failed:', auditError);
+        }
+    }
+
     const { error } = await supabase.auth.signOut();
 
     if (error) throw error;
@@ -578,57 +603,73 @@ export async function getStats() {
     };
 }
 
-// --- Audit logs ---------------------------------------------------
-
+// --- Audit logs --------------------------------------------------------------
 
 const log = (action, target) => {
     console.info('Audit event:', action, target);
 };
 
-export async function getLogs() {
-    // Fetch existing admin audit logs and login security logs.
-    const [auditResult, securityResult] = await Promise.all([
-        supabase
-            .from('audit_logs')
-            .select(`
-                id,
-                actor_id,
-                action,
-                entity_table,
-                target_user_id,
-                old_data,
-                new_data,
-                created_at
-            `)
-            .order('created_at', { ascending: false })
-            .limit(500),
+// Fetch every row using Supabase range pagination.
+async function fetchAllRows(buildQuery, pageSize = 1000) {
+    const rows = [];
 
-        supabase
-            .from('login_security_logs')
-            .select(`
-                id,
-                user_id,
-                email,
-                event_type,
-                ip_address,
-                location,
-                device,
-                browser,
-                operating_system,
-                metadata,
-                created_at
-            `)
-            .order('created_at', { ascending: false })
-            .limit(500)
+    for (let from = 0; ; from += pageSize) {
+        const to = from + pageSize - 1;
+
+        const { data, error } = await buildQuery()
+            .range(from, to);
+
+        if (error) throw error;
+
+        const batch = data ?? [];
+        rows.push(...batch);
+
+        if (batch.length < pageSize) break;
+    }
+
+    return rows;
+}
+
+export async function getLogs() {
+    const [auditRows, securityRows] = await Promise.all([
+        fetchAllRows(() =>
+            supabase
+                .from('audit_logs')
+                .select(`
+                    id,
+                    actor_id,
+                    action,
+                    entity_table,
+                    target_user_id,
+                    old_data,
+                    new_data,
+                    created_at
+                `)
+                .order('created_at', { ascending: false })
+                .order('id', { ascending: false })
+        ),
+
+        fetchAllRows(() =>
+            supabase
+                .from('login_security_logs')
+                .select(`
+                    id,
+                    user_id,
+                    email,
+                    event_type,
+                    ip_address,
+                    location,
+                    device,
+                    browser,
+                    operating_system,
+                    metadata,
+                    created_at
+                `)
+                .order('created_at', { ascending: false })
+                .order('id', { ascending: false })
+        )
     ]);
 
-    if (auditResult.error) throw auditResult.error;
-    if (securityResult.error) throw securityResult.error;
-
-    const auditRows = auditResult.data ?? [];
-    const securityRows = securityResult.data ?? [];
-
-    // Resolve names for both existing audit events and login events.
     const profileIds = [
         ...new Set([
             ...auditRows.flatMap(row => [
@@ -644,20 +685,24 @@ export async function getLogs() {
 
     let profiles = [];
 
-    if (profileIds.length) {
+    // Fetch profile names in batches to avoid oversized IN queries.
+    for (let i = 0; i < profileIds.length; i += 500) {
+        const batchIds = profileIds.slice(i, i + 500);
+
         const { data, error } = await supabase
             .from('profiles')
             .select('id, full_name, email')
-            .in('id', profileIds);
+            .in('id', batchIds);
 
         if (error) {
             console.warn(
                 'Could not resolve audit profile names:',
                 error
             );
-        } else {
-            profiles = data ?? [];
+            continue;
         }
+
+        profiles.push(...(data ?? []));
     }
 
     const nameById = new Map(
@@ -667,7 +712,6 @@ export async function getLogs() {
         ])
     );
 
-    // Existing administrator audit events.
     const adminLogs = auditRows.map(row => ({
         id: `audit-${row.id}`,
         time: row.created_at,
@@ -697,7 +741,6 @@ export async function getLogs() {
         metadata: null
     }));
 
-    // Login security events.
     const loginLogs = securityRows.map(row => ({
         id: `security-${row.id}`,
         time: row.created_at,
@@ -727,12 +770,9 @@ export async function getLogs() {
         metadata: row.metadata
     }));
 
-    // Combine and sort newest first.
-    return [...adminLogs, ...loginLogs]
-        .sort(
-            (a, b) =>
-                new Date(b.time).getTime() -
-                new Date(a.time).getTime()
-        )
-        .slice(0, 500);
+    return [...adminLogs, ...loginLogs].sort(
+        (a, b) =>
+            new Date(b.time).getTime() -
+            new Date(a.time).getTime()
+    );
 }

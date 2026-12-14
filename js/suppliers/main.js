@@ -48,6 +48,34 @@ let navigationRequest = 0;
    HELPERS
 ========================================================= */
 
+async function writeAuthAudit(action, targetUserId, oldData = {}, newData = {}) {
+    if (!targetUserId) {
+        console.warn("Auth audit skipped: missing target user ID.");
+        return;
+    }
+
+    try {
+        const { error } = await supabase.rpc("write_auth_audit", {
+            p_action: action,
+            p_target_user_id: targetUserId,
+            p_old_data: oldData,
+            p_new_data: newData,
+        });
+
+        if (error) {
+            console.error("Supplier auth audit failed:", {
+                action,
+                error,
+            });
+        }
+    } catch (error) {
+        console.error("Supplier auth audit exception:", {
+            action,
+            error,
+        });
+    }
+}
+
 function escapeHTML(value = "") {
     return String(value).replace(/[&<>"']/g, character => ({
         "&": "&amp;",
@@ -189,7 +217,6 @@ function setupTheme() {
 
 function setupHeader() {
     const accountName = currentSupplier?.full_name || "User";
-
     const avatar = document.getElementById("supplierAvatar");
 
     if (avatar) {
@@ -378,8 +405,7 @@ async function show() {
         pageTitle.textContent = PAGE_TITLES[key];
     }
 
-    document.title =
-        `${PAGE_TITLES[key]} | Tanikala Supplier`;
+    document.title = `${PAGE_TITLES[key]} | Tanikala Supplier`;
 
     root.innerHTML = `
         <div class="page-loading">
@@ -450,6 +476,16 @@ async function handleLogout() {
 
         // Clean up the currently active page.
         await cleanupCurrentPage();
+
+        // Record logout before ending the authenticated session.
+        await writeAuthAudit(
+            "logout",
+            currentUser?.id,
+            {},
+            {
+                role: SUPPLIER_ROLE,
+            }
+        );
 
         // Sign out the authenticated user.
         const { error } = await supabase.auth.signOut();

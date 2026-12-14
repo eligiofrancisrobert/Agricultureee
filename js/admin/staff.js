@@ -1,4 +1,3 @@
-
 import {
     h, table, person, select, toast, pageHead
 } from './ui.js';
@@ -226,8 +225,8 @@ function openForm({ account, roles, statuses, isDuplicate, onSave }) {
             } else {
                 const passwordPolicy = [
                     {
-                        test: v.password.length >= 12,
-                        message: 'Password must be at least 12 characters long.'
+                        test: v.password.length >= 15,
+                        message: 'Password must be at least 15 characters long.'
                     },
                     {
                         test: /[a-z]/.test(v.password),
@@ -476,6 +475,86 @@ function confirmPermanentDelete(account, onConfirm, seconds = 5) {
     });
 }
 
+/** Styled confirm dialog for unlocking a login. Resolves true if confirmed. */
+function confirmUnlock(account) {
+    if (document.getElementById('staffUnlockDialog')) {
+        return Promise.resolve(false);
+    }
+
+    return new Promise((resolve) => {
+        const opener = document.activeElement;
+
+        const close = (result) => {
+            document.removeEventListener('keydown', onKey);
+            overlay.remove();
+            opener?.focus();
+            resolve(result);
+        };
+
+        const cancelBtn = h('button', {
+            class: 'btn ghost',
+            type: 'button',
+            onclick: () => close(false)
+        }, 'Cancel');
+
+        const confirmBtn = h('button', {
+            class: 'btn',
+            type: 'button',
+            onclick: () => close(true)
+        }, 'Unlock account');
+
+        const overlay = h('div', {
+            id: 'staffUnlockDialog',
+            class: 'wk-dialog-overlay',
+            onclick: (e) => {
+                if (e.target === overlay) close(false);
+            }
+        },
+            h('div', {
+                class: 'wk-dialog',
+                role: 'dialog',
+                'aria-modal': 'true',
+                'aria-labelledby': 'staffUnlockTitle',
+                'aria-describedby': 'staffUnlockMessage'
+            },
+                h('h2', {
+                    id: 'staffUnlockTitle',
+                    class: 'wk-dialog-title'
+                }, 'Unlock account?'),
+
+                h('p', {
+                    id: 'staffUnlockMessage',
+                    class: 'wk-dialog-message'
+                },
+                    `Unlock the login account of ${account.name} (${account.email})? Their failed login attempts will be reset.`
+                ),
+
+                h('div', { class: 'wk-dialog-actions' },
+                    cancelBtn,
+                    confirmBtn
+                )
+            )
+        );
+
+        // Escape closes; Tab stays inside the dialog.
+        function onKey(e) {
+            if (e.key === 'Escape') {
+                close(false);
+            } else if (e.key === 'Tab') {
+                e.preventDefault();
+                (document.activeElement === cancelBtn
+                    ? confirmBtn
+                    : cancelBtn
+                ).focus();
+            }
+        }
+
+        document.addEventListener('keydown', onKey);
+        document.body.append(overlay);
+        cancelBtn.focus();
+    });
+}
+
 export async function render(root, ctx) {
     let lookups = {
         roles: [],
@@ -521,11 +600,7 @@ export async function render(root, ctx) {
             return;
         }
 
-        if (!window.confirm(
-            `Unlock the login account of ${a.name}?`
-        )) {
-            return;
-        }
+        if (!await confirmUnlock(a)) return;
 
         if (btn) {
             btn.disabled = true;
