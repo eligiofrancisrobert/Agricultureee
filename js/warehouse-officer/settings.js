@@ -229,7 +229,7 @@ function appearancePanel() {
 
 /* ============================================================
    SECURITY PANEL
-   OTP-BASED PASSWORD RECOVERY
+   MANDATORY FRESH OTP FOR EVERY PASSWORD CHANGE
    ============================================================ */
 
 function securityPanel(email, userId) {
@@ -301,6 +301,7 @@ function securityPanel(email, userId) {
     let otpSent = false;
     let verified = false;
     let submitting = false;
+    let recoverySessionEstablished = false;
 
     const otpInput = h("input", {
         class: "wo-form-input",
@@ -340,13 +341,13 @@ function securityPanel(email, userId) {
 
     const buttonText = () => {
         if (!otpSent) return "Send OTP";
-        if (verified) return "Change password";
-        return "Verify and change password";
+        if (!verified) return "Verify OTP";
+        return "Change password";
     };
 
     /* ---------- Message Helper ---------- */
 
-    const showError = text => {
+    const showError = (text) => {
         message.textContent = text;
         message.hidden = false;
     };
@@ -385,32 +386,35 @@ function securityPanel(email, userId) {
         }, 1000);
     };
 
-    /* ---------- Send Recovery OTP ---------- */
+    /* ---------- Send Fresh Recovery OTP ---------- */
 
     const sendOtp = async () => {
         if (!email) {
             throw new Error("Your account email address is unavailable.");
         }
 
+        // Invalidate every previous frontend verification.
+        verified = false;
+        recoverySessionEstablished = false;
+
+        otpInput.value = "";
+        otpInput.disabled = false;
+
         const { error } = await supabase.auth.resetPasswordForEmail(email);
 
         if (error) throw error;
 
         otpSent = true;
-        verified = false;
 
         otpBox.hidden = false;
         resend.hidden = false;
-
-        otpInput.value = "";
-        otpInput.disabled = false;
 
         startCooldown();
 
         toast("Verification code sent to your email.");
     };
 
-    /* ---------- Verify Recovery OTP ---------- */
+    /* ---------- Verify Fresh Recovery OTP ---------- */
 
     const verifyRecoveryOtp = async () => {
         const code = otpInput.value.trim();
@@ -436,6 +440,7 @@ function securityPanel(email, userId) {
         }
 
         verified = true;
+        recoverySessionEstablished = true;
         otpInput.disabled = true;
 
         toast("Verification successful.");
@@ -444,8 +449,8 @@ function securityPanel(email, userId) {
     /* ---------- Update Password ---------- */
 
     const updatePassword = async () => {
-        if (!verified) {
-            throw new Error("Please verify your email code first.");
+        if (!otpSent || !verified || !recoverySessionEstablished) {
+            throw new Error("A new email OTP verification is required.");
         }
 
         const { error } = await supabase.auth.updateUser({
@@ -463,6 +468,8 @@ function securityPanel(email, userId) {
                 method: 'email_otp_recovery'
             }
         );
+
+        recoverySessionEstablished = false;
     };
 
     /* ---------- Form ---------- */
@@ -526,7 +533,7 @@ function securityPanel(email, userId) {
 
     /* ---------- Submit ---------- */
 
-    form.addEventListener("submit", async event => {
+    form.addEventListener("submit", async (event) => {
         event.preventDefault();
 
         if (submitting) return;
@@ -549,6 +556,7 @@ function securityPanel(email, userId) {
         submit.disabled = true;
 
         try {
+            // STEP 1: Always send a fresh OTP first.
             if (!otpSent) {
                 submit.textContent = "Sending OTP...";
 
@@ -557,12 +565,16 @@ function securityPanel(email, userId) {
                 return;
             }
 
+            // STEP 2: Verify the fresh OTP.
             if (!verified) {
-                submit.textContent = "Verifying...";
+                submit.textContent = "Verifying OTP...";
 
                 await verifyRecoveryOtp();
+
+                return;
             }
 
+            // STEP 3: Change password only after verification.
             submit.textContent = "Updating password...";
 
             await updatePassword();
@@ -571,6 +583,7 @@ function securityPanel(email, userId) {
 
             otpSent = false;
             verified = false;
+            recoverySessionEstablished = false;
 
             otpInput.disabled = false;
             otpBox.hidden = true;
