@@ -7,12 +7,32 @@ const OTP_LENGTH = 6;
 const OTP_COOLDOWN = 60;
 const SUPPLIER_ROLE = "supplier";
 
-// Module-level para ma-clear ng cleanup() at ng susunod na render().
+const PROFILE_BUCKET = "change-profile";
+const PROFILE_MAX_SIZE = 3 * 1024 * 1024;
+const PROFILE_SIGNED_URL_TTL = 3600;
+
+const PROFILE_ALLOWED_TYPES = [
+    "image/jpeg",
+    "image/png",
+    "image/webp"
+];
+
 let cooldownTimer = null;
+let activeObjectUrl = null;
+let activeProfileModalCleanup = null;
 
 const stopCooldownTimer = () => {
-    clearInterval(cooldownTimer);
-    cooldownTimer = null;
+    if (cooldownTimer) {
+        clearInterval(cooldownTimer);
+        cooldownTimer = null;
+    }
+};
+
+const revokePreviewUrl = () => {
+    if (activeObjectUrl) {
+        URL.revokeObjectURL(activeObjectUrl);
+        activeObjectUrl = null;
+    }
 };
 
 /* ============================================================
@@ -30,29 +50,23 @@ async function writeAuthAudit(action, targetUserId, oldData = {}, newData = {}) 
             p_action: action,
             p_target_user_id: targetUserId,
             p_old_data: oldData,
-            p_new_data: newData,
+            p_new_data: newData
         });
 
         if (error) {
             console.error("Supplier auth audit failed:", {
                 action,
-                error,
+                error
             });
         }
     } catch (error) {
-        console.error("Supplier auth audit exception:", {
-            action,
-            error,
-        });
+        console.error("Supplier auth audit exception:", error);
     }
 }
 
 /* ============================================================
-   TANIKALA - SUPPLIER SETTINGS
-   Panels: Profile, Appearance, Security, Sessions
+   HELPERS
    ============================================================ */
-
-/* ---------- Helpers ---------- */
 
 const initials = name =>
     (name || "SP")
@@ -87,6 +101,16 @@ const formatDateTime = value => {
         })
         : "Not available";
 };
+
+function getSupplierName(user) {
+    return (
+        user?.user_metadata?.full_name ||
+        user?.user_metadata?.fullName ||
+        user?.user_metadata?.company_name ||
+        user?.email?.split("@")[0] ||
+        "Supplier"
+    );
+}
 
 function passwordStrength(password) {
     const points = [
@@ -134,38 +158,603 @@ const panelHeader = (title, subtitle, extra = "") =>
     );
 
 /* ============================================================
+   PROFILE IMAGE
+   ============================================================ */
+
+async function getProfileImageUrl(avatarPath) {
+    if (!avatarPath) return null;
+
+    try {
+        const { data, error } = await supabase.storage
+            .from(PROFILE_BUCKET)
+            .createSignedUrl(avatarPath, PROFILE_SIGNED_URL_TTL);
+
+        if (error) {
+            console.error("Failed to load supplier profile image:", error);
+            return null;
+        }
+
+        return data?.signedUrl || null;
+
+    } catch (error) {
+        console.error("Supplier profile image error:", error);
+        return null;
+    }
+}
+
+function createProfileImage(name, signedUrl, className = "sup-profile-avatar") {
+    const avatar = h(
+        "span",
+        {
+            class: className,
+            role: "button",
+            tabindex: "0",
+            title: "Change profile picture",
+            "aria-label": "Change profile picture"
+        },
+        initials(name)
+    );
+
+    avatar.style.cursor = "pointer";
+
+    if (signedUrl) {
+        const image = document.createElement("img");
+
+        image.src = signedUrl;
+        image.alt = "Profile picture";
+        image.loading = "eager";
+        image.decoding = "async";
+
+        image.style.cssText = `
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            object-position: center 20%;
+            border-radius: 50%;
+            pointer-events: none;
+        `;
+
+        image.addEventListener("error", () => {
+            image.remove();
+            avatar.textContent = initials(name);
+        }, { once: true });
+
+        avatar.style.position = "relative";
+        avatar.style.overflow = "hidden";
+        avatar.append(image);
+    }
+
+    return avatar;
+}
+
+function updateSupplierTopbarAvatar(name, signedUrl) {
+    const avatar = document.getElementById("supplierAvatar");
+
+    if (!avatar) return;
+
+    avatar.replaceChildren(document.createTextNode(initials(name)));
+
+    avatar.setAttribute("aria-label", "Open Settings");
+    avatar.setAttribute("title", "Settings");
+
+    if (!signedUrl) return;
+
+    const image = document.createElement("img");
+
+    image.src = signedUrl;
+    image.alt = "Profile picture";
+    image.loading = "eager";
+    image.decoding = "async";
+
+    image.style.cssText = `
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        object-position: center 20%;
+        border-radius: 50%;
+        pointer-events: none;
+    `;
+
+    image.addEventListener("error", () => {
+        image.remove();
+        avatar.textContent = initials(name);
+    }, { once: true });
+
+    avatar.style.position = "relative";
+    avatar.style.overflow = "hidden";
+    avatar.append(image);
+}
+
+/* ============================================================
+   CHANGE PROFILE MODAL
+   CURRENT AVATAR PREVIEW + NEW IMAGE PREVIEW
+   ============================================================ */
+
+function createChangeProfileModal(user, initialSignedUrl, onSuccess) {
+    let selectedFile = null;
+    let uploading = false;
+    let currentSignedUrl = initialSignedUrl || null;
+
+    const name = getSupplierName(user);
+
+    const modal = h("div", { class: "sup-profile-modal" });
+
+    modal.hidden = true;
+
+    modal.style.cssText = `
+        position: fixed;
+        inset: 0;
+        z-index: 99999;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        padding: 20px;
+        background: rgba(0, 0, 0, 0.55);
+        backdrop-filter: blur(4px);
+    `;
+
+    const dialog = h(
+        "div",
+        {
+            class: "sup-profile-modal-dialog",
+            role: "dialog",
+            "aria-modal": "true",
+            "aria-labelledby": "supProfileModalTitle"
+        }
+    );
+
+    dialog.style.cssText = `
+        width: 100%;
+        max-width: 440px;
+        padding: 26px;
+        border-radius: 18px;
+        background: var(--surface-card, var(--card-bg, #ffffff));
+        color: var(--primary-text, var(--text-color, #222));
+        box-shadow: 0 20px 60px rgba(0,0,0,.25);
+    `;
+
+    const preview = h(
+        "div",
+        { class: "sup-profile-upload-preview" },
+        initials(name)
+    );
+
+    preview.style.cssText = `
+        position: relative;
+        width: 116px;
+        height: 116px;
+        margin: 18px auto;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+        border-radius: 50%;
+        border: 3px solid var(--primary-color, #39834a);
+        background: var(--surface-color, #eee);
+        font-size: 34px;
+        font-weight: 600;
+    `;
+
+    const previewImage = document.createElement("img");
+
+    previewImage.alt = "Profile picture preview";
+    previewImage.hidden = true;
+
+    previewImage.style.cssText = `
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        object-position: center 20%;
+        border-radius: 50%;
+    `;
+
+    preview.append(previewImage);
+
+    // Display the existing avatar immediately.
+    if (currentSignedUrl) {
+        previewImage.src = currentSignedUrl;
+        previewImage.hidden = false;
+    }
+
+    const fileInput = h("input", {
+        type: "file",
+        accept: "image/jpeg,image/png,image/webp",
+        class: "sup-form-input"
+    });
+
+    const fileInfo = h(
+        "small",
+        { class: "muted" },
+        "JPG, PNG, or WEBP. Maximum file size: 3 MB."
+    );
+
+    const message = h("p", { class: "sup-settings-msg error" });
+    message.hidden = true;
+
+    const saveButton = h(
+        "button",
+        { class: "sup-button", type: "button" },
+        "Save profile picture"
+    );
+
+    const cancelButton = h(
+        "button",
+        { class: "sup-button sup-button-secondary", type: "button" },
+        "Cancel"
+    );
+
+    const closeButton = h(
+        "button",
+        {
+            class: "sup-button sup-button-secondary",
+            type: "button",
+            "aria-label": "Close"
+        },
+        "×"
+    );
+
+    const showMessage = text => {
+        message.textContent = text;
+        message.hidden = false;
+    };
+
+    const clearMessage = () => {
+        message.textContent = "";
+        message.hidden = true;
+    };
+
+    const restoreCurrentAvatar = () => {
+        revokePreviewUrl();
+
+        if (currentSignedUrl) {
+            previewImage.src = currentSignedUrl;
+            previewImage.hidden = false;
+        } else {
+            previewImage.removeAttribute("src");
+            previewImage.hidden = true;
+        }
+    };
+
+    const closeModal = (force = false) => {
+        if (uploading && !force) return;
+
+        modal.hidden = true;
+        modal.style.display = "none";
+
+        fileInput.value = "";
+        selectedFile = null;
+
+        restoreCurrentAvatar();
+
+        clearMessage();
+
+        fileInfo.textContent =
+            "JPG, PNG, or WEBP. Maximum file size: 3 MB.";
+    };
+
+    const openModal = () => {
+        if (uploading) return;
+
+        clearMessage();
+
+        fileInput.value = "";
+        selectedFile = null;
+
+        // Always restore the latest saved avatar when opening.
+        restoreCurrentAvatar();
+
+        fileInfo.textContent =
+            "JPG, PNG, or WEBP. Maximum file size: 3 MB.";
+
+        modal.hidden = false;
+        modal.style.display = "flex";
+
+        closeButton.focus();
+    };
+
+    fileInput.addEventListener("change", () => {
+        clearMessage();
+
+        const file = fileInput.files?.[0];
+
+        if (!file) {
+            selectedFile = null;
+            restoreCurrentAvatar();
+            return;
+        }
+
+        if (!PROFILE_ALLOWED_TYPES.includes(file.type)) {
+            fileInput.value = "";
+            selectedFile = null;
+
+            restoreCurrentAvatar();
+
+            showMessage(
+                "Invalid image format. Please select a JPG, PNG, or WEBP image."
+            );
+
+            return;
+        }
+
+        if (file.size > PROFILE_MAX_SIZE) {
+            fileInput.value = "";
+            selectedFile = null;
+
+            restoreCurrentAvatar();
+
+            showMessage("Image must not exceed 3 MB.");
+
+            return;
+        }
+
+        selectedFile = file;
+
+        revokePreviewUrl();
+
+        activeObjectUrl = URL.createObjectURL(file);
+
+        previewImage.src = activeObjectUrl;
+        previewImage.hidden = false;
+
+        fileInfo.textContent =
+            `${file.name} · ${(file.size / 1024 / 1024).toFixed(2)} MB`;
+    });
+
+    cancelButton.addEventListener("click", () => closeModal());
+    closeButton.addEventListener("click", () => closeModal());
+
+    modal.addEventListener("click", event => {
+        if (event.target === modal) {
+            closeModal();
+        }
+    });
+
+    const keydownHandler = event => {
+        if (event.key === "Escape" && !modal.hidden) {
+            closeModal();
+        }
+    };
+
+    document.addEventListener("keydown", keydownHandler);
+
+    saveButton.addEventListener("click", async () => {
+        if (uploading) return;
+
+        clearMessage();
+
+        if (!selectedFile) {
+            showMessage("Please select a profile picture first.");
+            return;
+        }
+
+        if (!user?.id) {
+            showMessage("Unable to identify your account. Please log in again.");
+            return;
+        }
+
+        uploading = true;
+
+        saveButton.disabled = true;
+        cancelButton.disabled = true;
+        closeButton.disabled = true;
+        fileInput.disabled = true;
+
+        saveButton.textContent = "Uploading...";
+
+        let uploadedPath = null;
+
+        try {
+            const extension = selectedFile.type === "image/jpeg"
+                ? "jpg"
+                : selectedFile.type === "image/png"
+                    ? "png"
+                    : "webp";
+
+            uploadedPath =
+                `${user.id}/profile-${Date.now()}.${extension}`;
+
+            const { error: uploadError } = await supabase.storage
+                .from(PROFILE_BUCKET)
+                .upload(uploadedPath, selectedFile, {
+                    cacheControl: "3600",
+                    contentType: selectedFile.type,
+                    upsert: false
+                });
+
+            if (uploadError) throw uploadError;
+
+            saveButton.textContent = "Saving profile...";
+
+            const { data: updateData, error: metadataError } =
+                await supabase.auth.updateUser({
+                    data: {
+                        avatar_path: uploadedPath
+                    }
+                });
+
+            if (metadataError) {
+                await supabase.storage
+                    .from(PROFILE_BUCKET)
+                    .remove([uploadedPath]);
+
+                throw metadataError;
+            }
+
+            user.user_metadata = {
+                ...user.user_metadata,
+                ...(updateData?.user?.user_metadata || {}),
+                avatar_path: uploadedPath
+            };
+
+            const signedUrl = await getProfileImageUrl(uploadedPath);
+
+            // Update the modal's current avatar.
+            currentSignedUrl = signedUrl;
+
+            if (signedUrl) {
+                previewImage.src = signedUrl;
+                previewImage.hidden = false;
+            } else {
+                previewImage.removeAttribute("src");
+                previewImage.hidden = true;
+            }
+
+            // Update the topbar and profile panel.
+            updateSupplierTopbarAvatar(name, signedUrl);
+
+            await onSuccess?.({
+                avatarPath: uploadedPath,
+                signedUrl
+            });
+
+            // Remove the previous image only after the new image is saved.
+            const oldPath = initialAvatarPath;
+
+            if (oldPath && oldPath !== uploadedPath) {
+                const { error: removeError } = await supabase.storage
+                    .from(PROFILE_BUCKET)
+                    .remove([oldPath]);
+
+                if (removeError) {
+                    console.warn(
+                        "Previous supplier profile image could not be removed:",
+                        removeError
+                    );
+                }
+            }
+
+            closeModal(true);
+
+            toast("Profile picture updated successfully.");
+
+        } catch (error) {
+            console.error("Supplier profile upload failed:", error);
+
+            showMessage(
+                error?.message ||
+                "Unable to update your profile picture. Please try again."
+            );
+
+        } finally {
+            uploading = false;
+
+            saveButton.disabled = false;
+            cancelButton.disabled = false;
+            closeButton.disabled = false;
+            fileInput.disabled = false;
+
+            saveButton.textContent = "Save profile picture";
+        }
+    });
+
+    dialog.append(
+        h(
+            "div",
+            {
+                class: "sup-profile-modal-header",
+                style: "display:flex;align-items:center;justify-content:space-between;gap:12px;"
+            },
+            h("h3", { id: "supProfileModalTitle" }, "Change Profile Picture"),
+            closeButton
+        ),
+
+        preview,
+
+        h(
+            "div",
+            { class: "sup-settings-form-field" },
+            h("label", {}, "Choose a profile picture"),
+            fileInput,
+            fileInfo
+        ),
+
+        message,
+
+        h(
+            "div",
+            {
+                class: "sup-settings-actions",
+                style: "display:flex;justify-content:flex-end;gap:10px;margin-top:20px;"
+            },
+            cancelButton,
+            saveButton
+        )
+    );
+
+    modal.append(dialog);
+
+    return {
+        element: modal,
+        open: openModal,
+
+        cleanup: () => {
+            document.removeEventListener("keydown", keydownHandler);
+            closeModal(true);
+            revokePreviewUrl();
+            modal.remove();
+        }
+    };
+}
+
+/* ============================================================
    PROFILE PANEL
    ============================================================ */
 
-function profilePanel(user) {
+function profilePanel(user, signedUrl, openChangeProfile) {
     const email = user?.email || "";
+    const name = getSupplierName(user);
 
-    const name =
-        user?.user_metadata?.full_name ||
-        user?.user_metadata?.fullName ||
-        user?.user_metadata?.company_name ||
-        email.split("@")[0] ||
-        "Supplier";
+    const avatar = createProfileImage(
+        name,
+        signedUrl,
+        "sup-profile-avatar"
+    );
+
+    const handleAvatarActivation = event => {
+        if (
+            event.type === "click" ||
+            event.key === "Enter" ||
+            event.key === " "
+        ) {
+            if (event.type === "keydown") {
+                event.preventDefault();
+            }
+
+            openChangeProfile();
+        }
+    };
+
+    avatar.addEventListener("click", handleAvatarActivation);
+    avatar.addEventListener("keydown", handleAvatarActivation);
 
     const copyEmail = email
         ? h(
             "button",
             {
                 class: "sup-button sup-button-secondary",
-                type: "button",
-                onclick: async () => {
-                    try {
-                        await navigator.clipboard.writeText(email);
-                        toast("Email copied.");
-                    } catch (error) {
-                        console.error("Copy failed:", error);
-                        toast("Could not copy the email.");
-                    }
-                }
+                type: "button"
             },
             "Copy email"
         )
         : "";
+
+    if (email) {
+        copyEmail.addEventListener("click", async () => {
+            try {
+                await navigator.clipboard.writeText(email);
+                toast("Email copied.");
+            } catch (error) {
+                console.error("Copy failed:", error);
+                toast("Could not copy the email.");
+            }
+        });
+    }
 
     return h(
         "section",
@@ -181,7 +770,7 @@ function profilePanel(user) {
             "div",
             { class: "sup-profile-head" },
 
-            h("span", { class: "sup-profile-avatar" }, initials(name)),
+            avatar,
 
             h(
                 "div",
@@ -219,7 +808,6 @@ function appearancePanel() {
         "aria-label": "Dark mode"
     });
 
-    // Ang kasalukuyang theme sa page ang sinusundan ng toggle.
     let savedTheme = html.dataset.theme;
 
     if (!savedTheme) {
@@ -246,7 +834,6 @@ function appearancePanel() {
             console.warn("Unable to save theme preference:", error);
         }
 
-        // Keep the header theme button icon in sync.
         const icon = document.querySelector("#themeToggle i");
 
         if (icon) {
@@ -298,7 +885,6 @@ function appearancePanel() {
 
 /* ============================================================
    SECURITY PANEL
-   OTP-BASED PASSWORD RECOVERY
    ============================================================ */
 
 function securityPanel(user) {
@@ -368,8 +954,6 @@ function securityPanel(user) {
         confirmPassword.type = type;
     });
 
-    /* ---------- OTP State ---------- */
-
     let otpSent = false;
     let verified = false;
     let submitting = false;
@@ -416,8 +1000,6 @@ function securityPanel(user) {
         return "Verify and change password";
     };
 
-    /* ---------- Message Helper ---------- */
-
     const showError = text => {
         message.textContent = text;
         message.hidden = false;
@@ -428,11 +1010,8 @@ function securityPanel(user) {
         message.hidden = true;
     };
 
-    /* ---------- Cooldown ---------- */
-
     const resetResend = () => {
         stopCooldownTimer();
-
         resend.disabled = false;
         resend.textContent = "Resend code";
     };
@@ -457,26 +1036,12 @@ function securityPanel(user) {
         }, 1000);
     };
 
-    /* ---------- Send Recovery OTP ---------- */
-
     const sendOtp = async () => {
         if (!email) {
             throw new Error("Your account email address is unavailable.");
         }
 
-        /*
-         * IMPORTANT:
-         * resetPasswordForEmail() sends the RECOVERY email.
-         *
-         * The Supabase Recovery email template must use:
-         * {{ .Token }}
-         *
-         * Do not replace this with signInWithOtp().
-         */
-
-        const { error } = await supabase.auth.resetPasswordForEmail(
-            email
-        );
+        const { error } = await supabase.auth.resetPasswordForEmail(email);
 
         if (error) throw error;
 
@@ -493,8 +1058,6 @@ function securityPanel(user) {
 
         toast("Verification code sent to your email.");
     };
-
-    /* ---------- Verify Recovery OTP ---------- */
 
     const verifyRecoveryOtp = async () => {
         const code = otpInput.value.trim();
@@ -520,14 +1083,10 @@ function securityPanel(user) {
         }
 
         verified = true;
-
-        // Isang beses lang magagamit ang code, kaya i-lock na.
         otpInput.disabled = true;
 
         toast("Verification successful.");
     };
-
-    /* ---------- Update Password ---------- */
 
     const updatePassword = async () => {
         if (!verified) {
@@ -540,19 +1099,16 @@ function securityPanel(user) {
 
         if (error) throw error;
 
-        // Audit only after Supabase confirms the password update.
         await writeAuthAudit(
             "password_changed",
             userId,
             {},
             {
                 role: SUPPLIER_ROLE,
-                method: "email_otp_recovery",
+                method: "email_otp_recovery"
             }
         );
     };
-
-    /* ---------- Form ---------- */
 
     const form = h(
         "form",
@@ -582,19 +1138,14 @@ function securityPanel(user) {
         ),
 
         otpBox,
-
         message,
-
         h("div", { class: "sup-settings-actions" }, submit)
     );
-
-    /* ---------- Resend OTP ---------- */
 
     resend.addEventListener("click", async () => {
         if (submitting || resend.disabled) return;
 
         clearError();
-
         resend.disabled = true;
 
         try {
@@ -610,8 +1161,6 @@ function securityPanel(user) {
             );
         }
     });
-
-    /* ---------- Submit ---------- */
 
     form.addEventListener("submit", async event => {
         event.preventDefault();
@@ -636,31 +1185,20 @@ function securityPanel(user) {
         submit.disabled = true;
 
         try {
-            /* STEP 1: Send recovery OTP */
-
             if (!otpSent) {
                 submit.textContent = "Sending OTP...";
-
                 await sendOtp();
-
                 return;
             }
 
-            /* STEP 2: Verify recovery OTP */
-
             if (!verified) {
                 submit.textContent = "Verifying...";
-
                 await verifyRecoveryOtp();
             }
-
-            /* STEP 3: Update password */
 
             submit.textContent = "Updating password...";
 
             await updatePassword();
-
-            /* STEP 4: Reset form after success */
 
             form.reset();
 
@@ -728,7 +1266,7 @@ function sessionsPanel(user) {
         "Sign out other devices"
     );
 
-    let resetTimer;
+    let resetTimer = null;
 
     button.addEventListener("click", async () => {
         if (button.dataset.confirm !== "true") {
@@ -738,12 +1276,17 @@ function sessionsPanel(user) {
             resetTimer = setTimeout(() => {
                 delete button.dataset.confirm;
                 button.textContent = "Sign out other devices";
+                resetTimer = null;
             }, 4000);
 
             return;
         }
 
-        clearTimeout(resetTimer);
+        if (resetTimer) {
+            clearTimeout(resetTimer);
+            resetTimer = null;
+        }
+
         delete button.dataset.confirm;
 
         message.hidden = true;
@@ -757,14 +1300,13 @@ function sessionsPanel(user) {
 
             if (error) throw error;
 
-            // Audit only after Supabase confirms other sessions were signed out.
             await writeAuthAudit(
                 "logout_others",
                 userId,
                 {},
                 {
                     role: SUPPLIER_ROLE,
-                    scope: "others",
+                    scope: "others"
                 }
             );
 
@@ -812,7 +1354,7 @@ export async function render({ view }) {
         throw new Error("Supplier Settings requires a view element.");
     }
 
-    stopCooldownTimer();
+    cleanup();
 
     const page = h(
         "section",
@@ -842,14 +1384,70 @@ export async function render({ view }) {
 
         const user = data?.user;
 
-        if (!user) throw new Error("No authenticated user found.");
+        if (!user) {
+            throw new Error("No authenticated user found.");
+        }
+
+        const name = getSupplierName(user);
+        const avatarPath = user.user_metadata?.avatar_path || null;
+
+        // Keep the original path so the previous image can be removed
+        // only after the new image has been saved successfully.
+        const initialAvatarPath = avatarPath;
+
+        const signedUrl = await getProfileImageUrl(avatarPath);
+
+        updateSupplierTopbarAvatar(name, signedUrl);
+
+        let profileAvatarElement = null;
+
+        const modal = createChangeProfileModal(
+            user,
+            signedUrl,
+            async ({ avatarPath: newPath, signedUrl: newUrl }) => {
+                const updatedAvatar = createProfileImage(
+                    name,
+                    newUrl,
+                    "sup-profile-avatar"
+                );
+
+                updatedAvatar.addEventListener("click", () => {
+                    modal.open();
+                });
+
+                updatedAvatar.addEventListener("keydown", event => {
+                    if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        modal.open();
+                    }
+                });
+
+                if (profileAvatarElement) {
+                    profileAvatarElement.replaceWith(updatedAvatar);
+                    profileAvatarElement = updatedAvatar;
+                }
+            }
+        );
+
+        // Pass the old image path to the modal for cleanup after upload.
+        modal.element.dataset.initialAvatarPath = initialAvatarPath || "";
+
+        const profile = profilePanel(
+            user,
+            signedUrl,
+            modal.open
+        );
+
+        profileAvatarElement = profile.querySelector
+            ? profile.querySelector(".sup-profile-avatar")
+            : null;
 
         holder.replaceChildren(
             h(
                 "div",
                 { class: "sup-settings-grid" },
 
-                profilePanel(user),
+                profile,
 
                 h(
                     "div",
@@ -859,8 +1457,12 @@ export async function render({ view }) {
                     securityPanel(user),
                     sessionsPanel(user)
                 )
-            )
+            ),
+
+            modal.element
         );
+
+        activeProfileModalCleanup = modal.cleanup;
 
     } catch (error) {
         console.error("Supplier Settings failed to load:", error);
@@ -875,6 +1477,16 @@ export async function render({ view }) {
     }
 }
 
+/* ============================================================
+   CLEANUP
+   ============================================================ */
+
 export function cleanup() {
     stopCooldownTimer();
+    revokePreviewUrl();
+
+    if (activeProfileModalCleanup) {
+        activeProfileModalCleanup();
+        activeProfileModalCleanup = null;
+    }
 }

@@ -112,17 +112,7 @@
                     Monitoring Reports
                 </a>
 
-                <a href="#settings" data-view="settings">
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M4 7h9M17 7h3M4 17h3M11 17h9" />
-                        <circle cx="15" cy="7" r="2" />
-                        <circle cx="9" cy="17" r="2" />
-                    </svg>
-                    Settings
-                </a>
-
             </nav>
-
             <button type="button" id="logoutButton" class="nav-logout">
                 Log out
             </button>
@@ -148,7 +138,6 @@
                         <span id="todayLabel"></span>
 
                         <button type="button" id="themeToggle" class="icon-btn" aria-label="Switch theme">
-
                             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
                                 stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                 <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" />
@@ -156,9 +145,10 @@
                         </button>
                     </div>
 
-                    <span class="avatar" id="atAvatar" aria-hidden="true">
+                    <a href="#settings" data-view="settings" class="avatar" id="atAvatar" aria-label="Open Settings"
+                        title="Settings">
                         AT
-                    </span>
+                    </a>
                 </div>
             </header>
 

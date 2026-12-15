@@ -1,11 +1,19 @@
 
 import { supabase } from "../connection.js";
+import {
+    initializeOnlineIndicator,
+    cleanupOnlineIndicator
+} from "../shared/online-status.js";
 
 /* =========================================================
    SUPPLIER CONFIGURATION
 ========================================================= */
 
 const SUPPLIER_ROLE = "supplier";
+
+const PROFILE_BUCKET = "change-profile";
+const PROFILE_SIGNED_URL_TTL = 3600;
+const PROFILE_CACHE_TTL = 55 * 60 * 1000;
 
 const PAGE_TITLES = {
     dashboard: "Dashboard",
@@ -141,6 +149,292 @@ function showPageError(title, message) {
 }
 
 /* =========================================================
+   PROFILE AVATAR
+========================================================= */
+
+function getInitials(name) {
+    return (name || "User")
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .map(part => part[0])
+        .slice(0, 2)
+        .join("")
+        .toUpperCase();
+}
+
+function styleProfileAvatar(avatar) {
+    if (!avatar) return;
+
+    avatar.style.setProperty("position", "relative");
+    avatar.style.setProperty("overflow", "hidden");
+    avatar.style.setProperty("border-radius", "50%");
+    avatar.style.setProperty("aspect-ratio", "1 / 1");
+    avatar.style.setProperty("flex-shrink", "0");
+
+
+    const styles = {
+        position: "relative",
+        display: "inline-flex",
+        boxSizing: "border-box",
+        width: "40px",
+        minWidth: "40px",
+        maxWidth: "40px",
+        height: "40px",
+        minHeight: "40px",
+        maxHeight: "40px",
+        flex: "0 0 40px",
+        aspectRatio: "1 / 1",
+        alignItems: "center",
+        justifyContent: "center",
+        overflow: "hidden",
+        padding: "0",
+        margin: "0",
+        borderRadius: "50%",
+        clipPath: "circle(50%)",
+        lineHeight: "1",
+    };
+
+    Object.entries(styles).forEach(([property, value]) => {
+        avatar.style.setProperty(
+            property.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`),
+            value,
+            "important"
+        );
+    });
+}
+
+function setProfileAvatarInitial(avatar, initials, staffName) {
+    if (!avatar) return;
+
+    styleProfileAvatar(avatar);
+
+    avatar.replaceChildren(
+        document.createTextNode(initials)
+    );
+
+    avatar.setAttribute("aria-label", "Open Settings");
+    avatar.setAttribute("title", staffName || "Settings");
+}
+
+function getProfileCacheKey(userId, avatarPath) {
+    return `supplier_avatar_${userId}_${avatarPath}`;
+}
+
+function saveProfileImageCache(userId, avatarPath, signedUrl) {
+    if (!userId || !avatarPath || !signedUrl) return;
+
+    try {
+        sessionStorage.setItem(
+            getProfileCacheKey(userId, avatarPath),
+            JSON.stringify({
+                url: signedUrl,
+                expiresAt: Date.now() + PROFILE_CACHE_TTL,
+            })
+        );
+    } catch (error) {
+        console.warn("Unable to save supplier profile image cache:", error);
+    }
+}
+
+function clearProfileImageCache(userId, avatarPath) {
+    if (!userId || !avatarPath) return;
+
+    try {
+        sessionStorage.removeItem(
+            getProfileCacheKey(userId, avatarPath)
+        );
+    } catch (error) {
+        console.warn("Unable to clear supplier profile image cache:", error);
+    }
+}
+
+async function getCachedProfileImageUrl(userId, avatarPath) {
+    if (!userId || !avatarPath) return null;
+
+    const cacheKey = getProfileCacheKey(userId, avatarPath);
+
+    try {
+        const cached = sessionStorage.getItem(cacheKey);
+
+        if (cached) {
+            const parsed = JSON.parse(cached);
+
+            if (
+                parsed.url &&
+                parsed.expiresAt &&
+                Date.now() < parsed.expiresAt
+            ) {
+                return parsed.url;
+            }
+
+            sessionStorage.removeItem(cacheKey);
+        }
+    } catch {
+        // Continue with a fresh signed URL.
+    }
+
+    try {
+        const { data, error } = await supabase.storage
+            .from(PROFILE_BUCKET)
+            .createSignedUrl(
+                avatarPath,
+                PROFILE_SIGNED_URL_TTL
+            );
+
+        if (error) {
+            console.error("Failed to create supplier profile image URL:", error);
+            return null;
+        }
+
+        const signedUrl = data?.signedUrl || null;
+
+        if (signedUrl) {
+            saveProfileImageCache(
+                userId,
+                avatarPath,
+                signedUrl
+            );
+        }
+
+        return signedUrl;
+
+    } catch (error) {
+        console.error("Supplier profile image request failed:", error);
+        return null;
+    }
+}
+
+async function renderSupplierAvatar(supplier = currentSupplier) {
+    const avatar = document.getElementById("supplierAvatar");
+
+    if (!avatar) return;
+
+    const staffName = supplier?.full_name || "Supplier";
+    const initials = getInitials(staffName);
+    const avatarPath = supplier?.avatar_path || null;
+    const userId = supplier?.user_id || currentUser?.id;
+
+    styleProfileAvatar(avatar);
+
+    if (!avatarPath || !userId) {
+        setProfileAvatarInitial(avatar, initials, staffName);
+        return;
+    }
+
+    const signedUrl = await getCachedProfileImageUrl(
+        userId,
+        avatarPath
+    );
+
+    if (
+        currentSupplier?.avatar_path !== avatarPath ||
+        currentSupplier?.user_id !== userId
+    ) {
+        return;
+    }
+
+    if (!signedUrl) {
+        setProfileAvatarInitial(avatar, initials, staffName);
+        return;
+    }
+
+    const image = document.createElement("img");
+
+    image.src = signedUrl;
+    image.alt = "Profile picture";
+    image.loading = "eager";
+    image.decoding = "async";
+    image.draggable = false;
+
+    Object.entries({
+        position: "absolute",
+        inset: "0",
+        display: "block",
+        width: "100%",
+        minWidth: "100%",
+        maxWidth: "100%",
+        height: "100%",
+        minHeight: "100%",
+        maxHeight: "100%",
+        objectFit: "cover",
+        objectPosition: "center 20%",
+        borderRadius: "50%",
+        margin: "0",
+        padding: "0",
+    }).forEach(([property, value]) => {
+        image.style.setProperty(
+            property.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`),
+            value,
+            "important"
+        );
+    });
+
+    image.addEventListener("error", () => {
+        clearProfileImageCache(userId, avatarPath);
+        setProfileAvatarInitial(avatar, initials, staffName);
+    }, { once: true });
+
+    avatar.replaceChildren(image);
+}
+
+/* =========================================================
+   GLOBAL PROFILE REFRESH
+   Called by Settings after successful picture upload.
+========================================================= */
+
+async function refreshSupplierAvatar(newAvatarPath = null) {
+    if (!currentUser?.id || !currentSupplier) return;
+
+    const {
+        data: { user },
+        error,
+    } = await supabase.auth.getUser();
+
+    if (error) {
+        console.error("Unable to refresh supplier profile metadata:", error);
+        return;
+    }
+
+    if (!user || user.id !== currentUser.id) return;
+
+    const previousPath = currentSupplier.avatar_path;
+
+    const latestPath =
+        newAvatarPath ||
+        user.user_metadata?.avatar_path ||
+        null;
+
+    currentUser = user;
+    ctx.user = user;
+
+    currentSupplier = {
+        ...currentSupplier,
+        avatar_path: latestPath,
+    };
+
+    ctx.supplier = currentSupplier;
+
+    if (previousPath && previousPath !== latestPath) {
+        clearProfileImageCache(
+            currentUser.id,
+            previousPath
+        );
+    }
+
+    if (latestPath) {
+        clearProfileImageCache(
+            currentUser.id,
+            latestPath
+        );
+    }
+
+    await renderSupplierAvatar(currentSupplier);
+}
+
+window.refreshSupplierAvatar = refreshSupplierAvatar;
+
+/* =========================================================
    ROUTING
 ========================================================= */
 
@@ -163,9 +457,9 @@ export async function navigateTo(page) {
     await show();
 }
 
-/* =========================================================
-   THEME
-========================================================= */
+ /* =========================================================
+    THEME
+ ========================================================= */
 
 function updateThemeIcon(theme) {
     const button = document.getElementById("themeToggle");
@@ -216,16 +510,6 @@ function setupTheme() {
 ========================================================= */
 
 function setupHeader() {
-    const accountName = currentSupplier?.full_name || "User";
-    const avatar = document.getElementById("supplierAvatar");
-
-    if (avatar) {
-        avatar.textContent = accountName
-            .trim()
-            .charAt(0)
-            .toUpperCase();
-    }
-
     const todayLabel = document.getElementById("todayLabel");
 
     if (todayLabel) {
@@ -239,6 +523,8 @@ function setupHeader() {
             }
         );
     }
+
+    renderSupplierAvatar(currentSupplier);
 }
 
 /* =========================================================
@@ -334,10 +620,12 @@ async function requireSupplier() {
 
         const supplierAccount = {
             ...supplier,
+            user_id: user.id,
             full_name:
                 profile?.full_name ||
                 user.user_metadata?.full_name ||
                 user.email,
+            avatar_path: user.user_metadata?.avatar_path || null,
         };
 
         return {
@@ -470,14 +758,11 @@ async function handleLogout() {
     logoutButton.textContent = "Logging out...";
 
     try {
-        // Prevent additional page rendering.
         authorized = false;
         navigationRequest++;
 
-        // Clean up the currently active page.
         await cleanupCurrentPage();
 
-        // Record logout before ending the authenticated session.
         await writeAuthAudit(
             "logout",
             currentUser?.id,
@@ -487,7 +772,8 @@ async function handleLogout() {
             }
         );
 
-        // Sign out the authenticated user.
+        cleanupOnlineIndicator();
+
         const { error } = await supabase.auth.signOut();
 
         if (error) {
@@ -502,7 +788,6 @@ async function handleLogout() {
 
         html.classList.remove("supplier-authorized");
 
-        // Same redirect behavior as Farm Manager.
         location.replace("../../login.html");
 
     } catch (error) {
@@ -562,40 +847,59 @@ async function boot() {
 
     html.classList.remove("supplier-authorized");
 
-    await cleanupCurrentPage();
+    try {
+        await cleanupCurrentPage();
 
-    const result = await requireSupplier();
+        const result = await requireSupplier();
 
-    checking = false;
+        if (!result) {
+            cleanupOnlineIndicator();
 
-    if (!result) {
-        await supabase.auth.signOut().catch(error => {
-            console.error("Supplier sign-out error:", error);
+            await supabase.auth.signOut().catch(error => {
+                console.error("Supplier sign-out error:", error);
+            });
+
+            location.replace("../../login.html");
+            return;
+        }
+
+        currentUser = result.user;
+        currentSupplier = result.supplier;
+
+        ctx.user = currentUser;
+        ctx.supplier = currentSupplier;
+
+        console.log("Supplier authenticated:", {
+            userId: currentUser.id,
+            accountName: currentSupplier.full_name,
+            businessName: currentSupplier.business_name,
         });
 
-        location.replace("../../login.html");
-        return;
+        setupHeader();
+
+        authorized = true;
+
+        html.classList.add("supplier-authorized");
+
+        await initializeOnlineIndicator();
+
+        await show();
+
+    } catch (error) {
+        console.error("Supplier initialization failed:", error);
+
+        cleanupOnlineIndicator();
+
+        html.classList.remove("supplier-authorized");
+
+        showPageError(
+            "Unable to initialize Supplier dashboard",
+            error.message || "Please refresh and try again."
+        );
+
+    } finally {
+        checking = false;
     }
-
-    currentUser = result.user;
-    currentSupplier = result.supplier;
-
-    ctx.user = currentUser;
-    ctx.supplier = currentSupplier;
-
-    console.log("Supplier authenticated:", {
-        userId: currentUser.id,
-        accountName: currentSupplier.full_name,
-        businessName: currentSupplier.business_name,
-    });
-
-    setupHeader();
-
-    authorized = true;
-
-    html.classList.add("supplier-authorized");
-
-    await show();
 }
 
 /* =========================================================

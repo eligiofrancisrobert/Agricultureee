@@ -5,10 +5,18 @@ import {
     initNotifications,
     cleanupNotifications
 } from '../shared/notifications.js';
+import {
+    initializeOnlineIndicator,
+    cleanupOnlineIndicator
+} from '../shared/online-status.js';
 
 const FARM_MANAGER_ROLE_ID = 1;
 const ACTIVE_STATUS_ID = 1;
 const FM_ROLE = 'farm_manager';
+
+const PROFILE_BUCKET = 'change-profile';
+const PROFILE_SIGNED_URL_TTL = 3600;
+const PROFILE_CACHE_TTL = 55 * 60 * 1000;
 
 const TITLES = {
     dashboard: 'Dashboard',
@@ -65,6 +73,10 @@ let cartChannel = null;
 let cartUserId = null;
 
 let permissionState = new Map();
+
+// ============================================================
+// ROUTING HELPERS
+// ============================================================
 
 const route = () => {
     const name = location.hash.slice(1).split('/')[0];
@@ -127,6 +139,301 @@ async function writeAuthAudit(action, userId, newData = {}) {
 }
 
 // ============================================================
+// PROFILE AVATAR
+// ============================================================
+
+function getInitials(name) {
+    return (name || 'FM')
+        .split(/\s+/)
+        .filter(Boolean)
+        .map(part => part[0])
+        .slice(0, 2)
+        .join('')
+        .toUpperCase();
+}
+
+function styleProfileAvatar(avatar) {
+    if (!avatar) return;
+
+    const styles = {
+        position: 'relative',
+        display: 'inline-flex',
+        boxSizing: 'border-box',
+        width: '48px',
+        minWidth: '48px',
+        maxWidth: '48px',
+        height: '48px',
+        minHeight: '48px',
+        maxHeight: '48px',
+        flex: '0 0 48px',
+        flexShrink: '0',
+        aspectRatio: '1 / 1',
+        alignItems: 'center',
+        justifyContent: 'center',
+        overflow: 'hidden',
+        padding: '0',
+        margin: '0',
+        borderRadius: '50%',
+        lineHeight: '1'
+    };
+
+    Object.entries(styles).forEach(([property, value]) => {
+        avatar.style.setProperty(
+            property.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`),
+            value,
+            'important'
+        );
+    });
+}
+
+function setProfileAvatarInitial(avatar, initials, staffName) {
+    if (!avatar) return;
+
+    styleProfileAvatar(avatar);
+
+    avatar.replaceChildren(
+        document.createTextNode(initials)
+    );
+
+    avatar.setAttribute('aria-label', 'Open Settings');
+    avatar.setAttribute('title', staffName || 'Farm Manager');
+}
+
+function getProfileCacheKey(userId, avatarPath) {
+    return `fm_avatar_${userId}_${avatarPath}`;
+}
+
+function saveProfileImageCache(userId, avatarPath, signedUrl) {
+    if (!userId || !avatarPath || !signedUrl) return;
+
+    try {
+        sessionStorage.setItem(
+            getProfileCacheKey(userId, avatarPath),
+            JSON.stringify({
+                url: signedUrl,
+                expiresAt: Date.now() + PROFILE_CACHE_TTL
+            })
+        );
+    } catch (error) {
+        console.warn('Unable to save FM profile image cache:', error);
+    }
+}
+
+function clearProfileImageCache(userId, avatarPath) {
+    if (!userId || !avatarPath) return;
+
+    try {
+        sessionStorage.removeItem(
+            getProfileCacheKey(userId, avatarPath)
+        );
+    } catch (error) {
+        console.warn('Unable to clear FM profile image cache:', error);
+    }
+}
+
+async function getCachedProfileImageUrl(userId, avatarPath) {
+    if (!userId || !avatarPath) return null;
+
+    const cacheKey = getProfileCacheKey(userId, avatarPath);
+
+    try {
+        const cached = sessionStorage.getItem(cacheKey);
+
+        if (cached) {
+            const parsed = JSON.parse(cached);
+
+            if (
+                parsed.url &&
+                parsed.expiresAt &&
+                Date.now() < parsed.expiresAt
+            ) {
+                return parsed.url;
+            }
+
+            sessionStorage.removeItem(cacheKey);
+        }
+    } catch {
+        // Continue with a fresh signed URL.
+    }
+
+    try {
+        const { data, error } = await supabase.storage
+            .from(PROFILE_BUCKET)
+            .createSignedUrl(
+                avatarPath,
+                PROFILE_SIGNED_URL_TTL
+            );
+
+        if (error) {
+            console.error(
+                'Failed to create FM profile image URL:',
+                error
+            );
+
+            return null;
+        }
+
+        const signedUrl = data?.signedUrl || null;
+
+        if (signedUrl) {
+            saveProfileImageCache(
+                userId,
+                avatarPath,
+                signedUrl
+            );
+        }
+
+        return signedUrl;
+
+    } catch (error) {
+        console.error(
+            'FM profile image URL request failed:',
+            error
+        );
+
+        return null;
+    }
+}
+
+async function renderProfileAvatar(staff) {
+    const avatar = document.getElementById('fmAvatar');
+
+    if (!avatar) {
+        console.error('FM profile avatar element #fmAvatar was not found.');
+        return;
+    }
+
+    const staffName = staff?.full_name || 'Farm Manager';
+    const initials = getInitials(staffName);
+    const avatarPath = staff?.avatar_path;
+
+    styleProfileAvatar(avatar);
+
+    if (!avatarPath) {
+        setProfileAvatarInitial(avatar, initials, staffName);
+        return;
+    }
+
+    const signedUrl = await getCachedProfileImageUrl(
+        staff.user_id,
+        avatarPath
+    );
+
+    // Prevent an old request from replacing a newer profile picture.
+    if (
+        ctx.staff?.user_id !== staff.user_id ||
+        ctx.staff?.avatar_path !== avatarPath
+    ) {
+        return;
+    }
+
+    if (!signedUrl) {
+        setProfileAvatarInitial(avatar, initials, staffName);
+        return;
+    }
+
+    const image = document.createElement('img');
+
+    image.src = signedUrl;
+    image.alt = 'Profile picture';
+    image.loading = 'eager';
+    image.decoding = 'async';
+    image.draggable = false;
+
+    Object.entries({
+        position: 'absolute',
+        inset: '0',
+        display: 'block',
+        width: '100%',
+        minWidth: '100%',
+        maxWidth: '100%',
+        height: '100%',
+        minHeight: '100%',
+        maxHeight: '100%',
+        objectFit: 'cover',
+        objectPosition: 'center 20%',
+        borderRadius: '50%',
+        margin: '0',
+        padding: '0'
+    }).forEach(([property, value]) => {
+        image.style.setProperty(
+            property.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`),
+            value,
+            'important'
+        );
+    });
+
+    image.addEventListener('error', () => {
+        clearProfileImageCache(staff.user_id, avatarPath);
+
+        if (
+            ctx.staff?.user_id === staff.user_id &&
+            ctx.staff?.avatar_path === avatarPath
+        ) {
+            setProfileAvatarInitial(
+                avatar,
+                initials,
+                staffName
+            );
+        }
+    }, { once: true });
+
+    avatar.replaceChildren(image);
+}
+
+// ============================================================
+// GLOBAL PROFILE REFRESH
+// Called by FM Settings after successful picture upload.
+// ============================================================
+
+async function refreshFarmManagerAvatar(newAvatarPath = null) {
+    if (!ctx.staff?.user_id) return;
+
+    const {
+        data: { user },
+        error
+    } = await supabase.auth.getUser();
+
+    if (error) {
+        console.error('Unable to refresh FM profile metadata:', error);
+        return;
+    }
+
+    if (!user || user.id !== ctx.staff.user_id) return;
+
+    const previousPath = ctx.staff.avatar_path;
+
+    const latestPath =
+        newAvatarPath ||
+        user.user_metadata?.avatar_path ||
+        null;
+
+    ctx.staff = {
+        ...ctx.staff,
+        avatar_path: latestPath
+    };
+
+    if (previousPath && previousPath !== latestPath) {
+        clearProfileImageCache(
+            ctx.staff.user_id,
+            previousPath
+        );
+    }
+
+    // Force a new URL when refreshing the same path.
+    if (latestPath) {
+        clearProfileImageCache(
+            ctx.staff.user_id,
+            latestPath
+        );
+    }
+
+    await renderProfileAvatar(ctx.staff);
+}
+
+window.refreshFarmManagerAvatar = refreshFarmManagerAvatar;
+
+// ============================================================
 // AUTHENTICATION
 // ============================================================
 
@@ -144,7 +451,12 @@ async function requireFarmManager() {
         .eq('user_id', user.id)
         .maybeSingle();
 
-    if (staffError || !staff) return null;
+    if (staffError) {
+        console.error('Failed to load Farm Manager account:', staffError);
+        return null;
+    }
+
+    if (!staff) return null;
 
     if (
         Number(staff.role_id) !== FARM_MANAGER_ROLE_ID ||
@@ -153,7 +465,12 @@ async function requireFarmManager() {
         return null;
     }
 
-    return staff;
+    // Get avatar_path from authenticated user's metadata.
+    return {
+        ...staff,
+        user_id: user.id,
+        avatar_path: user.user_metadata?.avatar_path || null
+    };
 }
 
 // ============================================================
@@ -312,7 +629,6 @@ async function updateCartBadge() {
 async function setupShoppingCart() {
     cleanupCartButton();
 
-    // The global cart icon requires shopping_cart.view.
     if (!hasPermission('shopping_cart.view')) return;
 
     const topbar = document.querySelector('.topbar-right');
@@ -514,6 +830,7 @@ async function show() {
         root.replaceChildren();
 
         await view.render(root, ctx);
+
     } catch (err) {
         console.error('Failed to load Farm Manager page:', err);
 
@@ -558,44 +875,60 @@ async function boot() {
 
     cleanupNotifications();
     cleanupCartButton();
+    cleanupOnlineIndicator();
 
-    const staff = await requireFarmManager();
+    try {
+        const staff = await requireFarmManager();
 
-    if (!staff) {
+        if (!staff) {
+            permissionState.clear();
+            ctx.staff = null;
+
+            await supabase.auth.signOut().catch(() => {});
+            location.replace('../../login.html');
+            return;
+        }
+
+        ctx.staff = staff;
+
+        // Start loading the saved profile image immediately.
+        const avatarReady = renderProfileAvatar(staff);
+
+        await loadPermissions();
+
+        // Wait until the avatar has been loaded or fallback rendered.
+        await avatarReady;
+
+        applyNavigationPermissions();
+
+        authorized = true;
+        html.classList.add('fm-authorized');
+
+        await initializeOnlineIndicator();
+
+        await setupNotifications();
+        await setupShoppingCart();
+        await show();
+
+    } catch (error) {
+        console.error(
+            'Farm Manager initialization failed:',
+            error
+        );
+
+        cleanupOnlineIndicator();
+
+        root.replaceChildren(
+            h(
+                'p',
+                { class: 'msg error' },
+                'Unable to initialize your Farm Manager account. Check the browser console for details.'
+            )
+        );
+
+    } finally {
         checking = false;
-        permissionState.clear();
-
-        await supabase.auth.signOut().catch(() => { });
-        location.replace('../../login.html');
-        return;
     }
-
-    ctx.staff = staff;
-
-    await loadPermissions();
-
-    const avatar = document.getElementById('fmAvatar');
-
-    if (avatar) {
-        avatar.textContent = (staff.full_name || 'FM')
-            .split(/\s+/)
-            .filter(Boolean)
-            .map((part) => part[0])
-            .slice(0, 2)
-            .join('')
-            .toUpperCase();
-    }
-
-    applyNavigationPermissions();
-
-    authorized = true;
-    checking = false;
-
-    html.classList.add('fm-authorized');
-
-    await setupNotifications();
-    await setupShoppingCart();
-    await show();
 }
 
 // ============================================================
@@ -661,25 +994,30 @@ function setupChrome() {
             logoutButton.textContent = 'Logging out...';
 
             try {
-                // Audit must run before signing out.
-                // Failure to write the audit must not block logout.
                 if (ctx.staff?.user_id) {
-                    await writeAuthAudit('logout', ctx.staff.user_id);
+                    await writeAuthAudit(
+                        'logout',
+                        ctx.staff.user_id
+                    );
                 }
 
                 cleanupNotifications();
                 cleanupCartButton();
+                cleanupOnlineIndicator();
 
                 const { error } = await supabase.auth.signOut();
 
                 if (error) throw error;
 
                 authorized = false;
+                checking = false;
                 permissionState.clear();
+                ctx.staff = null;
 
                 html.classList.remove('fm-authorized');
 
                 location.replace('../../login.html');
+
             } catch (err) {
                 console.error('Logout failed:', err);
 
@@ -687,6 +1025,7 @@ function setupChrome() {
                 logoutButton.textContent = 'Log out';
 
                 if (authorized) {
+                    await initializeOnlineIndicator();
                     await setupNotifications();
                     await setupShoppingCart();
                 }

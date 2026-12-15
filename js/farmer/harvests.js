@@ -1,3 +1,4 @@
+
 import { supabase } from '../connection.js';
 
 // ==========================================
@@ -41,6 +42,11 @@ let canEditHarvest = false;
 const permissionCache = new Map();
 
 const THEME_KEY = 'theme';
+
+const PROFILE_BUCKET = 'change-profile';
+const PROFILE_SIGNED_URL_TTL = 3600;
+const PROFILE_CACHE_TTL = 55 * 60 * 1000;
+const PROFILE_CACHE_PREFIX = 'farmer-profile-avatar:';
 
 const FARMER_NAVIGATION_PERMISSIONS = {
     'farmer-dashboard.html': 'dashboard.view',
@@ -202,6 +208,161 @@ function getFarmerDisplayName(user) {
         'Farmer'
     );
 }
+
+// ==========================================
+// FARMER AVATAR
+// ==========================================
+
+function getFarmerInitial(name) {
+    return String(name || 'Farmer').trim().charAt(0).toUpperCase() || 'F';
+}
+
+function renderFarmerAvatar(imageUrl, name) {
+    if (!farmerAvatarElement) return;
+
+    const initial = getFarmerInitial(name);
+
+    farmerAvatarElement.replaceChildren();
+
+    if (!imageUrl) {
+        farmerAvatarElement.textContent = initial;
+        farmerAvatarElement.removeAttribute('data-avatar-loaded');
+        return;
+    }
+
+    const image = document.createElement('img');
+
+    image.src = imageUrl;
+    image.alt = '';
+    image.className = 'farmer-avatar-image';
+    image.decoding = 'async';
+    image.draggable = false;
+
+    Object.assign(image.style, {
+        width: '100%',
+        height: '100%',
+        display: 'block',
+        objectFit: 'cover',
+        borderRadius: 'inherit'
+    });
+
+    image.addEventListener('error', () => {
+        image.remove();
+        farmerAvatarElement.textContent = initial;
+        farmerAvatarElement.removeAttribute('data-avatar-loaded');
+    }, { once: true });
+
+    farmerAvatarElement.append(image);
+    farmerAvatarElement.setAttribute('data-avatar-loaded', 'true');
+}
+
+async function getFarmerAvatarUrl(path, userId) {
+    if (!path) return null;
+
+    const cacheKey = `${PROFILE_CACHE_PREFIX}${userId || 'current'}`;
+
+    try {
+        const cached = sessionStorage.getItem(cacheKey);
+
+        if (cached) {
+            const parsed = JSON.parse(cached);
+
+            if (
+                parsed.path === path &&
+                parsed.url &&
+                parsed.expiresAt > Date.now()
+            ) {
+                return parsed.url;
+            }
+        }
+    } catch {
+        // Ignore unavailable or malformed cache.
+    }
+
+    const { data, error } = await supabase.storage
+        .from(PROFILE_BUCKET)
+        .createSignedUrl(path, PROFILE_SIGNED_URL_TTL);
+
+    if (error || !data?.signedUrl) {
+        console.error('Farmer avatar URL error:', error);
+        return null;
+    }
+
+    try {
+        sessionStorage.setItem(
+            cacheKey,
+            JSON.stringify({
+                path,
+                url: data.signedUrl,
+                expiresAt: Date.now() + PROFILE_CACHE_TTL
+            })
+        );
+    } catch {
+        // Ignore blocked storage.
+    }
+
+    return data.signedUrl;
+}
+
+async function initializeFarmerAvatar(user = currentUser) {
+    if (!farmerAvatarElement || !user) return;
+
+    const displayName = getFarmerDisplayName(user);
+
+    renderFarmerAvatar(null, displayName);
+
+    const avatarPath = user.user_metadata?.avatar_path;
+
+    if (!avatarPath) return;
+
+    const imageUrl = await getFarmerAvatarUrl(
+        avatarPath,
+        user.id
+    );
+
+    if (imageUrl) {
+        renderFarmerAvatar(imageUrl, displayName);
+    }
+}
+
+window.refreshFarmerAvatar = async (filePath = null) => {
+    try {
+        const {
+            data: { user },
+            error
+        } = await supabase.auth.getUser();
+
+        if (error || !user) return;
+
+        currentUser = user;
+
+        const cacheKey = `${PROFILE_CACHE_PREFIX}${user.id}`;
+
+        try {
+            sessionStorage.removeItem(cacheKey);
+        } catch {
+            // Ignore blocked storage.
+        }
+
+        const displayName =
+            farmerNameElement?.textContent ||
+            getFarmerDisplayName(user);
+
+        if (filePath) {
+            const imageUrl = await getFarmerAvatarUrl(
+                filePath,
+                user.id
+            );
+
+            renderFarmerAvatar(imageUrl, displayName);
+            return;
+        }
+
+        await initializeFarmerAvatar(user);
+    } catch (error) {
+        console.error('Farmer avatar refresh error:', error);
+    }
+};
 
 // ==========================================
 // PERMISSIONS
@@ -419,12 +580,7 @@ function displayFarmerProfile() {
         farmerNameElement.textContent = displayName;
     }
 
-    if (farmerAvatarElement) {
-        farmerAvatarElement.textContent = displayName
-            .trim()
-            .charAt(0)
-            .toUpperCase();
-    }
+    initializeFarmerAvatar(currentUser);
 }
 
 // ==========================================

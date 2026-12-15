@@ -6,6 +6,16 @@ const OTP_LENGTH = 6;
 const OTP_COOLDOWN = 60;
 const THEME_KEY = 'theme';
 
+const PROFILE_BUCKET = 'change-profile';
+const PROFILE_MAX_SIZE = 3 * 1024 * 1024;
+const PROFILE_CACHE_TTL = 55 * 60 * 1000;
+
+const PROFILE_ALLOWED_TYPES = [
+    'image/jpeg',
+    'image/png',
+    'image/webp'
+];
+
 const FARMER_NAVIGATION_PERMISSIONS = {
     'farmer-dashboard.html': 'dashboard.view',
     'activities.html': 'activities.view',
@@ -231,6 +241,143 @@ function getFarmerDisplayName(user) {
     );
 }
 
+/* ============================================================
+   PROFILE PICTURE HELPERS
+   ============================================================ */
+
+function getProfileExtension(file) {
+    const extensions = {
+        'image/jpeg': 'jpg',
+        'image/png': 'png',
+        'image/webp': 'webp'
+    };
+
+    return extensions[file.type] || null;
+}
+
+function getProfileCacheKey(userId, path) {
+    return `farmer_avatar_${userId}_${path}`;
+}
+
+function cacheProfileImage(userId, path, signedUrl) {
+    if (!userId || !path || !signedUrl) return;
+
+    try {
+        sessionStorage.setItem(
+            getProfileCacheKey(userId, path),
+            JSON.stringify({
+                url: signedUrl,
+                expiresAt: Date.now() + PROFILE_CACHE_TTL
+            })
+        );
+    } catch (error) {
+        console.warn('Unable to cache profile picture:', error);
+    }
+}
+
+function getCachedProfileImage(userId, path) {
+    if (!userId || !path) return null;
+
+    try {
+        const cached = sessionStorage.getItem(
+            getProfileCacheKey(userId, path)
+        );
+
+        if (!cached) return null;
+
+        const parsed = JSON.parse(cached);
+
+        if (
+            !parsed?.url ||
+            !parsed?.expiresAt ||
+            Date.now() >= parsed.expiresAt
+        ) {
+            sessionStorage.removeItem(
+                getProfileCacheKey(userId, path)
+            );
+
+            return null;
+        }
+
+        return parsed.url;
+
+    } catch (error) {
+        console.warn('Unable to read profile picture cache:', error);
+        return null;
+    }
+}
+
+function clearProfileImageCache(userId, path) {
+    if (!userId || !path) return;
+
+    try {
+        sessionStorage.removeItem(
+            getProfileCacheKey(userId, path)
+        );
+    } catch (error) {
+        console.warn('Unable to clear profile picture cache:', error);
+    }
+}
+
+async function getProfileSignedUrl(path, userId = null) {
+    if (!path) return null;
+
+    if (userId) {
+        const cachedUrl = getCachedProfileImage(userId, path);
+
+        if (cachedUrl) return cachedUrl;
+    }
+
+    const { data, error } = await supabase.storage
+        .from(PROFILE_BUCKET)
+        .createSignedUrl(path, 3600);
+
+    if (error) {
+        console.error('Profile signed URL failed:', error);
+        return null;
+    }
+
+    const signedUrl = data?.signedUrl || null;
+
+    if (signedUrl && userId) {
+        cacheProfileImage(userId, path, signedUrl);
+    }
+
+    return signedUrl;
+}
+
+function setProfileAvatar(avatar, name, imageUrl) {
+    if (!avatar) return;
+
+    avatar.replaceChildren();
+
+    if (imageUrl) {
+        const image = h('img', {
+            src: imageUrl,
+            alt: 'Account profile picture',
+            loading: 'eager',
+            decoding: 'async'
+        });
+
+        image.style.width = '100%';
+        image.style.height = '100%';
+        image.style.objectFit = 'cover';
+        image.style.objectPosition = 'center 20%';
+        image.style.borderRadius = 'inherit';
+        image.style.display = 'block';
+
+        image.addEventListener('error', () => {
+            avatar.replaceChildren(
+                document.createTextNode(initials(name))
+            );
+        }, { once: true });
+
+        avatar.append(image);
+    } else {
+        avatar.textContent = initials(name);
+    }
+}
+
 /** Verify the signed-in user is an active Farmer. */
 async function validateFarmerSession() {
     const {
@@ -271,10 +418,22 @@ async function validateFarmerSession() {
 
     const name = getFarmerDisplayName(user);
 
-    if (farmerNameElement) farmerNameElement.textContent = name;
+    if (farmerNameElement) {
+        farmerNameElement.textContent = name;
+    }
 
     if (farmerAvatarElement) {
-        farmerAvatarElement.textContent = name.trim().charAt(0).toUpperCase();
+        const avatarPath = user.user_metadata?.avatar_path || '';
+        const signedUrl = await getProfileSignedUrl(
+            avatarPath,
+            user.id
+        );
+
+        setProfileAvatar(
+            farmerAvatarElement,
+            name,
+            signedUrl
+        );
     }
 
     return true;
@@ -327,11 +486,13 @@ async function loadAccount() {
         email: user?.email || '',
         createdAt: user?.created_at || '',
         lastSignIn: user?.last_sign_in_at || '',
-        status: String(currentProfile?.status || '').toLowerCase()
+        status: String(currentProfile?.status || '').toLowerCase(),
+        avatarPath: user?.user_metadata?.avatar_path || ''
     };
 }
 
 /* ---------- Helpers ---------- */
+
 const initials = (name) =>
     (name || 'F')
         .split(/\s+/)
@@ -437,13 +598,484 @@ async function writeFarmerAuthAudit(action, userId, newData = {}) {
     }
 }
 
-/* ---------- Panels ---------- */
-function profilePanel(account, farms) {
+/* ============================================================
+   PROFILE PANEL
+   CHANGE PROFILE PICTURE MODAL
+   ============================================================ */
+
+async function profilePanel(account, farms) {
     const name = account.name?.trim() || 'Farmer';
     const isActive = ['active', 'approved'].includes(account.status);
 
-    const farmNames = farms.map(farm => farm.farm_name).filter(Boolean).join(', ');
-    const farmLocations = farms.map(farm => farm.farm_location).filter(Boolean).join(', ');
+    const farmNames = farms
+        .map(farm => farm.farm_name)
+        .filter(Boolean)
+        .join(', ');
+
+    const farmLocations = farms
+        .map(farm => farm.farm_location)
+        .filter(Boolean)
+        .join(', ');
+
+    let avatarPath = account.avatarPath || '';
+    let initialSignedUrl = await getProfileSignedUrl(
+        avatarPath,
+        account.id
+    );
+
+    const avatar = h(
+        'span',
+        {
+            class: 'farmer-profile-avatar',
+            role: 'button',
+            tabindex: '0',
+            title: 'Change profile picture',
+            'aria-label': 'Change profile picture'
+        },
+        initials(name)
+    );
+
+    setProfileAvatar(avatar, name, initialSignedUrl);
+
+    if (farmerAvatarElement) {
+        setProfileAvatar(
+            farmerAvatarElement,
+            name,
+            initialSignedUrl
+        );
+    }
+
+    avatar.style.cursor = 'pointer';
+
+    /* ---------- File Input ---------- */
+
+    const fileInput = h('input', {
+        type: 'file',
+        accept: PROFILE_ALLOWED_TYPES.join(','),
+        'aria-label': 'Choose profile picture'
+    });
+
+    fileInput.hidden = true;
+
+    let previewUrl = null;
+    let selectedFile = null;
+    let uploading = false;
+
+    /* ---------- Modal ---------- */
+
+    const modal = h('div', {
+        class: 'farmer-profile-modal',
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-labelledby': 'farmerProfileModalTitle'
+    });
+
+    modal.hidden = true;
+
+    const modalPreview = h(
+        'div',
+        { class: 'farmer-profile-modal-preview' },
+        initials(name)
+    );
+
+    const modalMessage = h('p', {
+        class: 'farmer-profile-modal-message',
+        'aria-live': 'polite'
+    });
+
+    const chooseButton = h(
+        'button',
+        {
+            class: 'farmer-button farmer-button-secondary',
+            type: 'button'
+        },
+        'Choose image'
+    );
+
+    const cancelButton = h(
+        'button',
+        {
+            class: 'farmer-button farmer-button-secondary',
+            type: 'button'
+        },
+        'Cancel'
+    );
+
+    const saveButton = h(
+        'button',
+        {
+            class: 'farmer-button',
+            type: 'button',
+            disabled: true
+        },
+        'Save picture'
+    );
+
+    /* ---------- Modal Helpers ---------- */
+
+    const clearPreview = () => {
+        if (previewUrl) {
+            URL.revokeObjectURL(previewUrl);
+            previewUrl = null;
+        }
+    };
+
+    const resetModal = () => {
+        selectedFile = null;
+        fileInput.value = '';
+
+        clearPreview();
+
+        modalMessage.textContent = '';
+        saveButton.disabled = true;
+        saveButton.textContent = 'Save picture';
+
+        chooseButton.disabled = false;
+        cancelButton.disabled = false;
+
+        setProfileAvatar(
+            avatar,
+            name,
+            initialSignedUrl
+        );
+    };
+
+    const closeModal = () => {
+        if (uploading) return;
+
+        modal.hidden = true;
+        resetModal();
+    };
+
+    const openModal = () => {
+        if (uploading) return;
+
+        modal.hidden = false;
+
+        selectedFile = null;
+        fileInput.value = '';
+
+        modalMessage.textContent = '';
+        saveButton.disabled = true;
+
+        clearPreview();
+
+        modalPreview.replaceChildren(
+            document.createTextNode(initials(name))
+        );
+
+        const currentImage = avatar.querySelector('img');
+
+        if (currentImage?.src) {
+            const image = document.createElement('img');
+
+            image.src = currentImage.src;
+            image.alt = 'Current profile picture';
+
+            modalPreview.replaceChildren(image);
+        }
+
+        cancelButton.focus();
+    };
+
+    avatar.addEventListener('click', openModal);
+
+    avatar.addEventListener('keydown', event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            openModal();
+        }
+    });
+
+    chooseButton.addEventListener('click', () => {
+        if (!uploading) {
+            fileInput.click();
+        }
+    });
+
+    /* ---------- File Selection ---------- */
+
+    fileInput.addEventListener('change', () => {
+        const file = fileInput.files?.[0];
+
+        if (!file) return;
+
+        if (!PROFILE_ALLOWED_TYPES.includes(file.type)) {
+            toast('Only JPG, PNG, and WEBP images are allowed.');
+
+            fileInput.value = '';
+            selectedFile = null;
+            saveButton.disabled = true;
+
+            return;
+        }
+
+        if (file.size > PROFILE_MAX_SIZE) {
+            toast('Profile picture must not exceed 3 MB.');
+
+            fileInput.value = '';
+            selectedFile = null;
+            saveButton.disabled = true;
+
+            return;
+        }
+
+        clearPreview();
+
+        selectedFile = file;
+        previewUrl = URL.createObjectURL(file);
+
+        const image = document.createElement('img');
+
+        image.src = previewUrl;
+        image.alt = 'New profile picture preview';
+
+        modalPreview.replaceChildren(image);
+
+        modalMessage.textContent = file.name;
+        saveButton.disabled = false;
+    });
+
+    cancelButton.addEventListener('click', closeModal);
+
+    modal.addEventListener('click', event => {
+        if (event.target === modal) {
+            closeModal();
+        }
+    });
+
+    const handleEscape = event => {
+        if (event.key === 'Escape' && !modal.hidden) {
+            closeModal();
+        }
+    };
+
+    document.addEventListener('keydown', handleEscape);
+
+    /* ---------- Save Profile Picture ---------- */
+
+    saveButton.addEventListener('click', async () => {
+        if (!selectedFile || uploading) return;
+
+        const extension = getProfileExtension(selectedFile);
+
+        if (!extension) {
+            toast('Unsupported image format.');
+            return;
+        }
+
+        uploading = true;
+
+        chooseButton.disabled = true;
+        cancelButton.disabled = true;
+        saveButton.disabled = true;
+        saveButton.textContent = 'Uploading...';
+
+        modalMessage.textContent = 'Uploading your profile picture...';
+
+        let uploadedPath = null;
+        let metadataUpdated = false;
+
+        try {
+            const {
+                data: currentUserResult,
+                error: currentUserError
+            } = await supabase.auth.getUser();
+
+            if (currentUserError) throw currentUserError;
+
+            const authenticatedUser = currentUserResult?.user;
+
+            if (
+                !authenticatedUser ||
+                authenticatedUser.id !== account.id
+            ) {
+                throw new Error(
+                    'Authenticated account could not be verified.'
+                );
+            }
+
+            const previousPath =
+                authenticatedUser.user_metadata?.avatar_path || '';
+
+            const filePath =
+                `${account.id}/profile-${Date.now()}.${extension}`;
+
+            // Upload the new image.
+            const { error: uploadError } = await supabase.storage
+                .from(PROFILE_BUCKET)
+                .upload(filePath, selectedFile, {
+                    cacheControl: '3600',
+                    contentType: selectedFile.type,
+                    upsert: false
+                });
+
+            if (uploadError) throw uploadError;
+
+            uploadedPath = filePath;
+
+            // Update Supabase Auth metadata.
+            const updatedMetadata = {
+                ...(authenticatedUser.user_metadata || {}),
+                avatar_path: filePath
+            };
+
+            const {
+                data: updateResult,
+                error: updateError
+            } = await supabase.auth.updateUser({
+                data: updatedMetadata
+            });
+
+            if (updateError) throw updateError;
+
+            if (!updateResult?.user) {
+                throw new Error(
+                    'Profile picture metadata could not be confirmed.'
+                );
+            }
+
+            metadataUpdated = true;
+
+            // Generate the signed URL for the uploaded image.
+            const signedUrl = await getProfileSignedUrl(
+                filePath,
+                account.id
+            );
+
+            if (!signedUrl) {
+                throw new Error(
+                    'Picture saved, but its display URL could not be generated.'
+                );
+            }
+
+            // Update the current profile image.
+            avatarPath = filePath;
+            initialSignedUrl = signedUrl;
+
+            // Update the Profile panel avatar.
+            setProfileAvatar(
+                avatar,
+                name,
+                signedUrl
+            );
+
+            // Update the top-right Farmer avatar immediately.
+            if (farmerAvatarElement) {
+                setProfileAvatar(
+                    farmerAvatarElement,
+                    name,
+                    signedUrl
+                );
+            }
+
+            // Keep the new signed URL in the session cache.
+            cacheProfileImage(
+                account.id,
+                filePath,
+                signedUrl
+            );
+
+            // Clear the previous cached image.
+            if (previousPath && previousPath !== filePath) {
+                clearProfileImageCache(
+                    account.id,
+                    previousPath
+                );
+            }
+
+            // Remove the previous image only after metadata succeeds.
+            if (previousPath && previousPath !== filePath) {
+                const { error: removeError } = await supabase.storage
+                    .from(PROFILE_BUCKET)
+                    .remove([previousPath]);
+
+                if (removeError) {
+                    console.warn(
+                        'Previous profile picture could not be removed:',
+                        removeError
+                    );
+                }
+            }
+
+            // Automatically close the modal after successful update.
+            modal.hidden = true;
+            resetModal();
+
+            toast('Profile picture updated successfully.');
+
+        } catch (error) {
+            console.error('Profile picture upload failed:', error);
+
+            // Remove incomplete uploads only when metadata was not updated.
+            if (uploadedPath && !metadataUpdated) {
+                const { error: cleanupError } = await supabase.storage
+                    .from(PROFILE_BUCKET)
+                    .remove([uploadedPath]);
+
+                if (cleanupError) {
+                    console.warn(
+                        'Uploaded profile cleanup failed:',
+                        cleanupError
+                    );
+                }
+            }
+
+            modalMessage.textContent =
+                error?.message || 'Unable to update profile picture.';
+
+            toast(
+                error?.message || 'Could not upload profile picture.'
+            );
+
+        } finally {
+            uploading = false;
+
+            if (!modal.hidden) {
+                chooseButton.disabled = false;
+                cancelButton.disabled = false;
+                saveButton.disabled = !selectedFile;
+                saveButton.textContent = 'Save picture';
+            }
+        }
+    });
+
+    /* ---------- Modal Content ---------- */
+
+    modal.append(
+        h(
+            'div',
+            { class: 'farmer-profile-modal-content' },
+
+            h(
+                'h3',
+                { id: 'farmerProfileModalTitle' },
+                'Change profile picture'
+            ),
+
+            h(
+                'p',
+                {},
+                'Choose a JPG, PNG, or WEBP image (maximum 3 MB).'
+            ),
+
+            modalPreview,
+            fileInput,
+            modalMessage,
+
+            h(
+                'div',
+                { class: 'farmer-profile-modal-actions' },
+                chooseButton,
+                cancelButton,
+                saveButton
+            )
+        )
+    );
+
+    document.body.append(modal);
+
+    /* ---------- Copy Email ---------- */
 
     const copyEmail = account.email
         ? h(
@@ -476,7 +1108,7 @@ function profilePanel(account, farms) {
         h(
             'div',
             { class: 'farmer-profile-head' },
-            h('span', { class: 'farmer-profile-avatar' }, initials(name)),
+            avatar,
             h(
                 'div',
                 { class: 'farmer-profile-main' },
@@ -551,44 +1183,44 @@ function appearancePanel() {
    ============================================================ */
 
 function securityPanel(email, userId) {
-    const message = h("p", { class: "farmer-settings-msg error" });
+    const message = h('p', { class: 'farmer-settings-msg error' });
     message.hidden = true;
 
-    const newPassword = h("input", {
-        class: "farmer-form-input",
-        id: "farmerNewPassword",
-        type: "password",
-        autocomplete: "new-password",
+    const newPassword = h('input', {
+        class: 'farmer-form-input',
+        id: 'farmerNewPassword',
+        type: 'password',
+        autocomplete: 'new-password',
         placeholder: `At least ${MIN_PASSWORD_LENGTH} characters`
     });
 
-    const confirmPassword = h("input", {
-        class: "farmer-form-input",
-        id: "farmerConfirmPassword",
-        type: "password",
-        autocomplete: "new-password",
-        placeholder: "Re-enter the new password"
+    const confirmPassword = h('input', {
+        class: 'farmer-form-input',
+        id: 'farmerConfirmPassword',
+        type: 'password',
+        autocomplete: 'new-password',
+        placeholder: 'Re-enter the new password'
     });
 
     const submit = h(
-        "button",
-        { class: "farmer-button", type: "submit" },
-        "Send OTP"
+        'button',
+        { class: 'farmer-button', type: 'submit' },
+        'Send OTP'
     );
 
-    const strengthFill = h("div", { class: "farmer-strength-fill" });
-    const strengthText = h("small", {});
+    const strengthFill = h('div', { class: 'farmer-strength-fill' });
+    const strengthText = h('small', {});
 
     const strength = h(
-        "div",
-        { class: "farmer-strength", "aria-live": "polite" },
-        h("div", { class: "farmer-strength-bar" }, strengthFill),
+        'div',
+        { class: 'farmer-strength', 'aria-live': 'polite' },
+        h('div', { class: 'farmer-strength-bar' }, strengthFill),
         strengthText
     );
 
     strength.hidden = true;
 
-    newPassword.addEventListener("input", () => {
+    newPassword.addEventListener('input', () => {
         if (!newPassword.value) {
             strength.hidden = true;
             return;
@@ -602,13 +1234,13 @@ function securityPanel(email, userId) {
         strengthText.textContent = `Password strength: ${result.label}`;
     });
 
-    const showToggle = h("input", {
-        type: "checkbox",
-        id: "farmerShowPasswords"
+    const showToggle = h('input', {
+        type: 'checkbox',
+        id: 'farmerShowPasswords'
     });
 
-    showToggle.addEventListener("change", () => {
-        const type = showToggle.checked ? "text" : "password";
+    showToggle.addEventListener('change', () => {
+        const type = showToggle.checked ? 'text' : 'password';
 
         newPassword.type = type;
         confirmPassword.type = type;
@@ -620,35 +1252,35 @@ function securityPanel(email, userId) {
     let verified = false;
     let submitting = false;
 
-    const otpInput = h("input", {
-        class: "farmer-form-input",
-        id: "farmerOtp",
-        type: "text",
-        inputmode: "numeric",
-        autocomplete: "one-time-code",
+    const otpInput = h('input', {
+        class: 'farmer-form-input',
+        id: 'farmerOtp',
+        type: 'text',
+        inputmode: 'numeric',
+        autocomplete: 'one-time-code',
         maxlength: String(OTP_LENGTH),
         placeholder: `Enter your ${OTP_LENGTH}-digit verification code`
     });
 
-    otpInput.addEventListener("input", () => {
+    otpInput.addEventListener('input', () => {
         otpInput.value = otpInput.value
-            .replace(/\D/g, "")
+            .replace(/\D/g, '')
             .slice(0, OTP_LENGTH);
     });
 
     const resend = h(
-        "button",
+        'button',
         {
-            class: "farmer-button farmer-button-secondary",
-            type: "button"
+            class: 'farmer-button farmer-button-secondary',
+            type: 'button'
         },
-        "Resend code"
+        'Resend code'
     );
 
     const otpBox = h(
-        "div",
-        { class: "farmer-settings-form-field" },
-        h("label", { for: "farmerOtp" }, "Verification code (OTP)"),
+        'div',
+        { class: 'farmer-settings-form-field' },
+        h('label', { for: 'farmerOtp' }, 'Verification code (OTP)'),
         otpInput,
         resend
     );
@@ -657,9 +1289,9 @@ function securityPanel(email, userId) {
     resend.hidden = true;
 
     const buttonText = () => {
-        if (!otpSent) return "Send OTP";
-        if (verified) return "Change password";
-        return "Verify and change password";
+        if (!otpSent) return 'Send OTP';
+        if (verified) return 'Change password';
+        return 'Verify and change password';
     };
 
     /* ---------- Message Helper ---------- */
@@ -670,7 +1302,7 @@ function securityPanel(email, userId) {
     };
 
     const clearError = () => {
-        message.textContent = "";
+        message.textContent = '';
         message.hidden = true;
     };
 
@@ -680,7 +1312,7 @@ function securityPanel(email, userId) {
         stopCooldownTimer();
 
         resend.disabled = false;
-        resend.textContent = "Resend code";
+        resend.textContent = 'Resend code';
     };
 
     const startCooldown = () => {
@@ -707,7 +1339,7 @@ function securityPanel(email, userId) {
 
     const sendOtp = async () => {
         if (!email) {
-            throw new Error("Your account email address is unavailable.");
+            throw new Error('Your account email address is unavailable.');
         }
 
         const { error } = await supabase.auth.resetPasswordForEmail(
@@ -722,12 +1354,12 @@ function securityPanel(email, userId) {
         otpBox.hidden = false;
         resend.hidden = false;
 
-        otpInput.value = "";
+        otpInput.value = '';
         otpInput.disabled = false;
 
         startCooldown();
 
-        toast("Verification code sent to your email.");
+        toast('Verification code sent to your email.');
     };
 
     /* ---------- Verify Recovery OTP ---------- */
@@ -744,28 +1376,39 @@ function securityPanel(email, userId) {
         const { error } = await supabase.auth.verifyOtp({
             email,
             token: code,
-            type: "recovery"
+            type: 'recovery'
         });
 
         if (error) {
-            console.error("Recovery OTP verification failed:", error);
+            console.error('Recovery OTP verification failed:', error);
 
             throw new Error(
-                "Wrong or expired verification code. Please try again."
+                'Wrong or expired verification code. Please try again.'
             );
         }
 
         verified = true;
         otpInput.disabled = true;
 
-        toast("Verification successful.");
+        toast('Verification successful.');
     };
 
     /* ---------- Update Password ---------- */
 
     const updatePassword = async () => {
         if (!verified) {
-            throw new Error("Please verify your email code first.");
+            throw new Error('Please verify your email code first.');
+        }
+
+        const { data: userResult, error: userError } =
+            await supabase.auth.getUser();
+
+        if (userError) throw userError;
+
+        if (!userResult?.user?.id || userResult.user.id !== userId) {
+            throw new Error(
+                'Authenticated account could not be verified. Please refresh and try again.'
+            );
         }
 
         const { error } = await supabase.auth.updateUser({
@@ -788,42 +1431,42 @@ function securityPanel(email, userId) {
     /* ---------- Form ---------- */
 
     const form = h(
-        "form",
-        { class: "farmer-settings-form", novalidate: "" },
+        'form',
+        { class: 'farmer-settings-form', novalidate: '' },
 
         h(
-            "div",
-            { class: "farmer-settings-form-field" },
-            h("label", { for: "farmerNewPassword" }, "New password"),
+            'div',
+            { class: 'farmer-settings-form-field' },
+            h('label', { for: 'farmerNewPassword' }, 'New password'),
             newPassword
         ),
 
         strength,
 
         h(
-            "div",
-            { class: "farmer-settings-form-field" },
-            h("label", { for: "farmerConfirmPassword" }, "Confirm new password"),
+            'div',
+            { class: 'farmer-settings-form-field' },
+            h('label', { for: 'farmerConfirmPassword' }, 'Confirm new password'),
             confirmPassword
         ),
 
         h(
-            "label",
-            { for: "farmerShowPasswords", class: "farmer-show-passwords" },
+            'label',
+            { for: 'farmerShowPasswords', class: 'farmer-show-passwords' },
             showToggle,
-            "Show passwords"
+            'Show passwords'
         ),
 
         otpBox,
 
         message,
 
-        h("div", { class: "farmer-settings-actions" }, submit)
+        h('div', { class: 'farmer-settings-actions' }, submit)
     );
 
     /* ---------- Resend OTP ---------- */
 
-    resend.addEventListener("click", async () => {
+    resend.addEventListener('click', async () => {
         if (submitting || resend.disabled) return;
 
         clearError();
@@ -834,19 +1477,19 @@ function securityPanel(email, userId) {
             await sendOtp();
             submit.textContent = buttonText();
         } catch (error) {
-            console.error("Resend recovery OTP failed:", error);
+            console.error('Resend recovery OTP failed:', error);
 
             resend.disabled = false;
 
             showError(
-                error?.message || "Could not resend the verification code."
+                error?.message || 'Could not resend the verification code.'
             );
         }
     });
 
     /* ---------- Submit ---------- */
 
-    form.addEventListener("submit", async event => {
+    form.addEventListener('submit', async event => {
         event.preventDefault();
 
         if (submitting) return;
@@ -861,7 +1504,7 @@ function securityPanel(email, userId) {
         }
 
         if (newPassword.value !== confirmPassword.value) {
-            showError("Passwords do not match.");
+            showError('Passwords do not match.');
             return;
         }
 
@@ -870,7 +1513,7 @@ function securityPanel(email, userId) {
 
         try {
             if (!otpSent) {
-                submit.textContent = "Sending OTP...";
+                submit.textContent = 'Sending OTP...';
 
                 await sendOtp();
 
@@ -878,12 +1521,12 @@ function securityPanel(email, userId) {
             }
 
             if (!verified) {
-                submit.textContent = "Verifying...";
+                submit.textContent = 'Verifying...';
 
                 await verifyRecoveryOtp();
             }
 
-            submit.textContent = "Updating password...";
+            submit.textContent = 'Updating password...';
 
             await updatePassword();
 
@@ -900,21 +1543,21 @@ function securityPanel(email, userId) {
 
             strength.hidden = true;
 
-            newPassword.type = "password";
-            confirmPassword.type = "password";
+            newPassword.type = 'password';
+            confirmPassword.type = 'password';
 
             showToggle.checked = false;
 
             clearError();
 
-            toast("Password updated successfully.");
+            toast('Password updated successfully.');
 
         } catch (error) {
-            console.error("Password recovery failed:", error);
+            console.error('Password recovery failed:', error);
 
             showError(
                 error?.message ||
-                "Could not complete password recovery. Please try again."
+                'Could not complete password recovery. Please try again.'
             );
 
         } finally {
@@ -925,12 +1568,12 @@ function securityPanel(email, userId) {
     });
 
     return h(
-        "section",
-        { class: "farmer-settings-panel" },
+        'section',
+        { class: 'farmer-settings-panel' },
 
         panelHeader(
-            "Security",
-            "Change the password you use to sign in"
+            'Security',
+            'Change the password you use to sign in'
         ),
 
         form
@@ -942,25 +1585,25 @@ function securityPanel(email, userId) {
    ============================================================ */
 
 function sessionsPanel(userId) {
-    const message = h("p", { class: "farmer-settings-msg error" });
+    const message = h('p', { class: 'farmer-settings-msg error' });
     message.hidden = true;
 
     const button = h(
-        "button",
-        { class: "farmer-button farmer-button-secondary", type: "button" },
-        "Sign out other devices"
+        'button',
+        { class: 'farmer-button farmer-button-secondary', type: 'button' },
+        'Sign out other devices'
     );
 
     let resetTimer;
 
-    button.addEventListener("click", async () => {
-        if (button.dataset.confirm !== "true") {
-            button.dataset.confirm = "true";
-            button.textContent = "Click again to confirm";
+    button.addEventListener('click', async () => {
+        if (button.dataset.confirm !== 'true') {
+            button.dataset.confirm = 'true';
+            button.textContent = 'Click again to confirm';
 
             resetTimer = setTimeout(() => {
                 delete button.dataset.confirm;
-                button.textContent = "Sign out other devices";
+                button.textContent = 'Sign out other devices';
             }, 4000);
 
             return;
@@ -971,11 +1614,11 @@ function sessionsPanel(userId) {
 
         message.hidden = true;
         button.disabled = true;
-        button.textContent = "Signing out...";
+        button.textContent = 'Signing out...';
 
         try {
             const { error } = await supabase.auth.signOut({
-                scope: "others"
+                scope: 'others'
             });
 
             if (error) throw error;
@@ -988,48 +1631,50 @@ function sessionsPanel(userId) {
                 }
             );
 
-            toast("Signed out of all other devices.");
+            toast('Signed out of all other devices.');
 
         } catch (error) {
-            console.error("Sign out of other devices failed:", error);
+            console.error('Sign out of other devices failed:', error);
 
             message.textContent =
                 error?.message ||
-                "Could not sign out other devices. Please try again.";
+                'Could not sign out other devices. Please try again.';
 
             message.hidden = false;
 
         } finally {
             button.disabled = false;
-            button.textContent = "Sign out other devices";
+            button.textContent = 'Sign out of other devices';
         }
     });
 
     return h(
-        "section",
-        { class: "farmer-settings-panel" },
+        'section',
+        { class: 'farmer-settings-panel' },
 
         panelHeader(
-            "Sessions",
-            "Sign out anywhere else your account is signed in"
+            'Sessions',
+            'Sign out anywhere else your account is signed in'
         ),
 
         h(
-            "div",
-            { class: "farmer-settings-form" },
+            'div',
+            { class: 'farmer-settings-form' },
             message,
-            h("div", { class: "farmer-settings-actions" }, button)
+            h('div', { class: 'farmer-settings-actions' }, button)
         )
     );
 }
 
 /* ---------- Page ---------- */
+
 /** Render profile, appearance, security, and session settings panels. */
 async function renderSettings() {
     if (!settingsRoot) return;
 
     const load = async () => {
         stopCooldownTimer();
+
         settingsRoot.replaceChildren(
             h('p', { class: 'muted' }, 'Loading settings...')
         );
@@ -1040,11 +1685,13 @@ async function renderSettings() {
                 loadFarms()
             ]);
 
+            const profile = await profilePanel(account, farms);
+
             settingsRoot.replaceChildren(
                 h(
                     'div',
                     { class: 'farmer-settings-grid' },
-                    profilePanel(account, farms),
+                    profile,
                     h(
                         'div',
                         { class: 'farmer-settings-stack' },
@@ -1054,11 +1701,16 @@ async function renderSettings() {
                     )
                 )
             );
+
         } catch (err) {
             console.error('Failed to load settings:', err);
 
             settingsRoot.replaceChildren(
-                h('p', { class: 'farmer-settings-msg error' }, 'Could not load your settings.'),
+                h(
+                    'p',
+                    { class: 'farmer-settings-msg error' },
+                    'Could not load your settings.'
+                ),
                 h(
                     'button',
                     {
@@ -1076,6 +1728,7 @@ async function renderSettings() {
 }
 
 /* ---------- Logout ---------- */
+
 function initializeLogout() {
     if (!logoutButton) return;
 
@@ -1113,6 +1766,7 @@ function initializeLogout() {
 }
 
 /* ---------- Initialization ---------- */
+
 async function initializeSettingsPage() {
     document.body.classList.add('permissions-loading');
 

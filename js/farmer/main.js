@@ -1,9 +1,21 @@
-
 import { supabase } from "../connection.js";
 
-// ---------- THEME ----------
+// ============================================================
+// CONFIGURATION
+// ============================================================
 
 const THEME_KEY = "theme";
+
+const PROFILE_BUCKET = "change-profile";
+const PROFILE_SIGNED_URL_TTL = 3600;
+const PROFILE_CACHE_TTL = 55 * 60 * 1000;
+
+const FARMER_ROLE = "farmer";
+const ACTIVE_STATUSES = ["active", "approved"];
+
+// ============================================================
+// THEME
+// ============================================================
 
 function readSavedTheme() {
     try {
@@ -52,20 +64,29 @@ function applyTheme(theme) {
     });
 })();
 
-// ---------- ELEMENTS ----------
+// ============================================================
+// ELEMENTS
+// ============================================================
 
 const farmerName = document.getElementById("farmerName");
 const welcomeName = document.getElementById("welcomeName");
-const farmerAvatar = document.getElementById("farmerAvatar");
 const logoutButton = document.getElementById("logoutButton");
 const todayLabel = document.getElementById("todayLabel");
 const mainContent = document.querySelector(".main-content");
 
 const logoutDefaultHTML = logoutButton?.innerHTML || "";
 
-let currentUser = null;
+const state = {
+    user: null,
+    profile: null,
+    avatarPath: null,
+    avatarRequest: 0,
+    permissions: new Map()
+};
 
-// ---------- FARMER PERMISSIONS ----------
+// ============================================================
+// FARMER PERMISSIONS
+// ============================================================
 
 const FARMER_PAGE_PERMISSIONS = {
     "farmer-dashboard.html": "dashboard.view",
@@ -74,8 +95,6 @@ const FARMER_PAGE_PERMISSIONS = {
     "recommendations.html": "recommendations.view",
     "harvest-records.html": "harvest_records.view"
 };
-
-const permissionCache = new Map();
 
 function getCurrentPage() {
     return window.location.pathname
@@ -88,15 +107,11 @@ function getPermissionForPage(page) {
     return FARMER_PAGE_PERMISSIONS[page] || null;
 }
 
-/**
- * Checks the effective permission from Supabase.
- * Errors are denied by default.
- */
-export async function hasFarmerPermission(permissionKey) {
+async function hasFarmerPermission(permissionKey) {
     if (!permissionKey) return false;
 
-    if (permissionCache.has(permissionKey)) {
-        return permissionCache.get(permissionKey);
+    if (state.permissions.has(permissionKey)) {
+        return state.permissions.get(permissionKey);
     }
 
     try {
@@ -107,38 +122,29 @@ export async function hasFarmerPermission(permissionKey) {
             }
         );
 
-        if (error) {
-            console.error(
-                `Permission check failed (${permissionKey}):`,
-                error
-            );
-
-            permissionCache.set(permissionKey, false);
-            return false;
-        }
+        if (error) throw error;
 
         const allowed = data === true;
 
-        permissionCache.set(permissionKey, allowed);
+        state.permissions.set(permissionKey, allowed);
 
         return allowed;
 
     } catch (error) {
         console.error(
-            `Permission check error (${permissionKey}):`,
+            `Farmer permission check failed (${permissionKey}):`,
             error
         );
 
-        permissionCache.set(permissionKey, false);
+        state.permissions.set(permissionKey, false);
+
         return false;
     }
 }
 
-/**
- * Checks all Farmer page permissions and hides
- * unauthorized sidebar and Quick Access links.
- */
-async function applyFarmerNavigationPermissions() {
+export { hasFarmerPermission };
+
+async function loadFarmerPermissions() {
     const entries = Object.entries(FARMER_PAGE_PERMISSIONS);
 
     const results = await Promise.all(
@@ -167,10 +173,7 @@ async function applyFarmerNavigationPermissions() {
             .pop()
             .toLowerCase();
 
-        const permission = FARMER_PAGE_PERMISSIONS[page];
-
-        // Do not modify unrelated links.
-        if (!permission) return;
+        if (!(page in FARMER_PAGE_PERMISSIONS)) return;
 
         const allowed = permissionMap.get(page) === true;
 
@@ -189,7 +192,364 @@ async function applyFarmerNavigationPermissions() {
     return permissionMap;
 }
 
-// ---------- ACCESS CONTROL ----------
+// ============================================================
+// PROFILE AVATAR
+// ============================================================
+
+function getFarmerInitials(name) {
+    return (name || "Farmer")
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .map(part => part[0])
+        .slice(0, 2)
+        .join("")
+        .toUpperCase();
+}
+
+function getFarmerAvatarElements() {
+    return document.querySelectorAll(
+        "#farmerAvatar, [data-farmer-avatar]"
+    );
+}
+
+function getFarmerAvatarCacheKey(userId, avatarPath) {
+    return `farmer_avatar_${userId}_${avatarPath}`;
+}
+
+function styleFarmerAvatar(avatar) {
+    if (!avatar) return;
+
+    Object.entries({
+        position: "relative",
+        display: "inline-flex",
+        boxSizing: "border-box",
+        width: "40px",
+        minWidth: "40px",
+        maxWidth: "40px",
+        height: "40px",
+        minHeight: "40px",
+        maxHeight: "40px",
+        flex: "0 0 40px",
+        aspectRatio: "1 / 1",
+        alignItems: "center",
+        justifyContent: "center",
+        overflow: "hidden",
+        padding: "0",
+        margin: "0",
+        borderRadius: "50%",
+        clipPath: "circle(50%)",
+        lineHeight: "1"
+    }).forEach(([property, value]) => {
+        avatar.style.setProperty(
+            property.replace(
+                /[A-Z]/g,
+                letter => `-${letter.toLowerCase()}`
+            ),
+            value,
+            "important"
+        );
+    });
+}
+
+function setFarmerAvatarFallback(avatar, initials, fullName) {
+    if (!avatar) return;
+
+    styleFarmerAvatar(avatar);
+
+    avatar.replaceChildren(
+        document.createTextNode(initials)
+    );
+
+    avatar.setAttribute("aria-label", `${fullName} profile`);
+    avatar.setAttribute("title", fullName);
+}
+
+function createFarmerAvatarImage(signedUrl, fullName) {
+    const image = document.createElement("img");
+
+    image.src = signedUrl;
+    image.alt = `${fullName} profile picture`;
+    image.loading = "eager";
+    image.decoding = "async";
+    image.draggable = false;
+
+    Object.entries({
+        position: "absolute",
+        inset: "0",
+        display: "block",
+        width: "100%",
+        minWidth: "100%",
+        maxWidth: "100%",
+        height: "100%",
+        minHeight: "100%",
+        maxHeight: "100%",
+        objectFit: "cover",
+        objectPosition: "center 20%",
+        borderRadius: "50%",
+        margin: "0",
+        padding: "0"
+    }).forEach(([property, value]) => {
+        image.style.setProperty(
+            property.replace(
+                /[A-Z]/g,
+                letter => `-${letter.toLowerCase()}`
+            ),
+            value,
+            "important"
+        );
+    });
+
+    return image;
+}
+
+function getFarmerCachedAvatar(userId, avatarPath) {
+    if (!userId || !avatarPath) return null;
+
+    const cacheKey = getFarmerAvatarCacheKey(
+        userId,
+        avatarPath
+    );
+
+    try {
+        const cached = sessionStorage.getItem(cacheKey);
+
+        if (!cached) return null;
+
+        const parsed = JSON.parse(cached);
+
+        if (
+            parsed.url &&
+            parsed.expiresAt &&
+            Date.now() < parsed.expiresAt
+        ) {
+            return parsed.url;
+        }
+
+        sessionStorage.removeItem(cacheKey);
+
+    } catch {
+        // Generate a new signed URL.
+    }
+
+    return null;
+}
+
+function saveFarmerCachedAvatar(userId, avatarPath, signedUrl) {
+    if (!userId || !avatarPath || !signedUrl) return;
+
+    try {
+        sessionStorage.setItem(
+            getFarmerAvatarCacheKey(userId, avatarPath),
+            JSON.stringify({
+                url: signedUrl,
+                expiresAt: Date.now() + PROFILE_CACHE_TTL
+            })
+        );
+    } catch (error) {
+        console.warn(
+            "Unable to cache Farmer profile picture:",
+            error
+        );
+    }
+}
+
+function clearFarmerCachedAvatar(userId, avatarPath) {
+    if (!userId || !avatarPath) return;
+
+    try {
+        sessionStorage.removeItem(
+            getFarmerAvatarCacheKey(userId, avatarPath)
+        );
+    } catch {
+        // Ignore storage errors.
+    }
+}
+
+async function getFarmerAvatarUrl(userId, avatarPath) {
+    if (!userId || !avatarPath) return null;
+
+    const cachedUrl = getFarmerCachedAvatar(
+        userId,
+        avatarPath
+    );
+
+    if (cachedUrl) return cachedUrl;
+
+    try {
+        const { data, error } = await supabase.storage
+            .from(PROFILE_BUCKET)
+            .createSignedUrl(
+                avatarPath,
+                PROFILE_SIGNED_URL_TTL
+            );
+
+        if (error) throw error;
+
+        const signedUrl = data?.signedUrl || null;
+
+        if (signedUrl) {
+            saveFarmerCachedAvatar(
+                userId,
+                avatarPath,
+                signedUrl
+            );
+        }
+
+        return signedUrl;
+
+    } catch (error) {
+        console.error(
+            "Failed to load Farmer profile picture:",
+            error
+        );
+
+        return null;
+    }
+}
+
+async function renderProfileAvatar(profile) {
+    const userId = profile?.user_id;
+    const avatarPath = profile?.avatar_path || null;
+
+    if (!userId) return;
+
+    const requestId = ++state.avatarRequest;
+
+    const fullName =
+        profile.full_name ||
+        profile.user_metadata?.full_name ||
+        profile.user_metadata?.fullName ||
+        profile.email?.split("@")[0] ||
+        "Farmer";
+
+    const initials = getFarmerInitials(fullName);
+    const avatars = getFarmerAvatarElements();
+
+    if (!avatars.length) return;
+
+    avatars.forEach(avatar => {
+        styleFarmerAvatar(avatar);
+        avatar.setAttribute("aria-label", `${fullName} profile`);
+        avatar.setAttribute("title", fullName);
+    });
+
+    if (!avatarPath) {
+        avatars.forEach(avatar => {
+            setFarmerAvatarFallback(
+                avatar,
+                initials,
+                fullName
+            );
+        });
+
+        return;
+    }
+
+    const signedUrl = await getFarmerAvatarUrl(
+        userId,
+        avatarPath
+    );
+
+    if (requestId !== state.avatarRequest) return;
+
+    if (!signedUrl) {
+        avatars.forEach(avatar => {
+            setFarmerAvatarFallback(
+                avatar,
+                initials,
+                fullName
+            );
+        });
+
+        return;
+    }
+
+    avatars.forEach(avatar => {
+        const image = createFarmerAvatarImage(
+            signedUrl,
+            fullName
+        );
+
+        image.addEventListener("error", () => {
+            clearFarmerCachedAvatar(userId, avatarPath);
+
+            setFarmerAvatarFallback(
+                avatar,
+                initials,
+                fullName
+            );
+        }, { once: true });
+
+        avatar.replaceChildren(image);
+    });
+}
+
+// ============================================================
+// PROFILE REFRESH
+// ============================================================
+
+async function refreshFarmerAvatar(newAvatarPath = null) {
+    if (!state.user?.id) return;
+
+    try {
+        const {
+            data: { user },
+            error
+        } = await supabase.auth.getUser();
+
+        if (error) throw error;
+
+        if (!user || user.id !== state.user.id) return;
+
+        const previousPath = state.avatarPath;
+
+        const latestPath =
+            newAvatarPath ||
+            user.user_metadata?.avatar_path ||
+            null;
+
+        state.user = user;
+        state.avatarPath = latestPath;
+
+        const fullName =
+            user.user_metadata?.full_name ||
+            user.user_metadata?.fullName ||
+            user.email?.split("@")[0] ||
+            "Farmer";
+
+        const profile = {
+            user_id: user.id,
+            full_name: fullName,
+            email: user.email,
+            avatar_path: latestPath,
+            user_metadata: user.user_metadata
+        };
+
+        state.profile = profile;
+
+        if (previousPath && previousPath !== latestPath) {
+            clearFarmerCachedAvatar(
+                user.id,
+                previousPath
+            );
+        }
+
+        await renderProfileAvatar(profile);
+
+    } catch (error) {
+        console.error(
+            "Unable to refresh Farmer avatar:",
+            error
+        );
+    }
+}
+
+window.refreshFarmerAvatar = refreshFarmerAvatar;
+
+// ============================================================
+// ACCESS CONTROL
+// ============================================================
 
 function showAccessDenied() {
     if (!mainContent) return;
@@ -204,130 +564,76 @@ function showAccessDenied() {
     `;
 }
 
-/**
- * Reusable initialization for every Farmer page.
- * Checks authentication, account status, navigation,
- * and permission to access the current page.
- */
-export async function initializeFarmerPermissions() {
-    document.body.classList.add("permissions-loading");
+// ============================================================
+// AUTHENTICATION
+// ============================================================
 
-    try {
-        const {
-            data: { user },
-            error: authError
-        } = await supabase.auth.getUser();
+async function requireFarmer() {
+    const {
+        data: { user },
+        error: authError
+    } = await supabase.auth.getUser();
 
-        if (authError || !user) {
-            window.location.replace("../../login.html");
-            return false;
-        }
+    if (authError || !user) {
+        window.location.replace("../../login.html");
+        return null;
+    }
 
-        currentUser = user;
+    const {
+        data: profile,
+        error: profileError
+    } = await supabase
+        .from("profiles")
+        .select("id, role, status")
+        .eq("id", user.id)
+        .maybeSingle();
 
-        const { data: profile, error: profileError } = await supabase
-            .from("profiles")
-            .select("id, role, status")
-            .eq("id", user.id)
-            .maybeSingle();
+    if (profileError) throw profileError;
 
-        if (profileError) throw profileError;
+    if (
+        !profile ||
+        profile.role !== FARMER_ROLE ||
+        !ACTIVE_STATUSES.includes(profile.status)
+    ) {
+        await supabase.auth.signOut();
+        window.location.replace("../../login.html");
+        return null;
+    }
 
-        if (
-            !profile ||
-            profile.role !== "farmer" ||
-            !["active", "approved"].includes(profile.status)
-        ) {
-            await supabase.auth.signOut();
-            window.location.replace("../../login.html");
-            return false;
-        }
-
-        // Farmer profile information.
-        const fullName =
+    return {
+        user_id: user.id,
+        full_name:
             user.user_metadata?.full_name ||
             user.user_metadata?.fullName ||
             user.email?.split("@")[0] ||
-            "Farmer";
-
-        const firstName = fullName.trim().split(/\s+/)[0];
-
-        if (farmerName) farmerName.textContent = fullName;
-        if (welcomeName) welcomeName.textContent = firstName;
-
-        if (farmerAvatar) {
-            farmerAvatar.textContent = firstName.charAt(0).toUpperCase();
-        }
-
-        // Update date when the element exists.
-        if (todayLabel) {
-            todayLabel.textContent = new Date().toLocaleDateString(
-                "en-PH",
-                {
-                    weekday: "long",
-                    year: "numeric",
-                    month: "long",
-                    day: "numeric"
-                }
-            );
-        }
-
-        // Check every Farmer page permission.
-        const permissionMap =
-            await applyFarmerNavigationPermissions();
-
-        // Check permission for the currently opened page.
-        const currentPage = getCurrentPage();
-        const currentPermission = getPermissionForPage(currentPage);
-
-        if (currentPermission) {
-            const allowed =
-                permissionMap.get(currentPage) === true;
-
-            if (!allowed) {
-                showAccessDenied();
-                return false;
-            }
-        }
-
-        return true;
-
-    } catch (error) {
-        console.error(
-            "Farmer permission initialization failed:",
-            error
-        );
-
-        if (mainContent) {
-            mainContent.innerHTML = `
-                <div class="error-message">
-                    <h2>Unable to load this page</h2>
-                    <p>
-                        Please refresh the page or log in again.
-                    </p>
-                </div>
-            `;
-        }
-
-        return false;
-
-    } finally {
-        document.body.classList.remove("permissions-loading");
-    }
+            "Farmer",
+        email: user.email,
+        avatar_path: user.user_metadata?.avatar_path || null,
+        user_metadata: user.user_metadata,
+        role: profile.role,
+        status: profile.status
+    };
 }
 
-// ---------- NOTICE MODAL ----------
+// ============================================================
+// NOTICE MODAL
+// ============================================================
 
 function noticeModal(title, message) {
-    // Prevent stacked modals.
     if (document.querySelector(".modal-overlay")) return;
 
     const previouslyFocused = document.activeElement;
 
     const overlay = document.createElement("div");
     overlay.className = "modal-overlay";
+
     overlay.innerHTML = `
-        <div class="modal-box" role="alertdialog" aria-modal="true" aria-labelledby="notice-modal-title">
+        <div
+            class="modal-box"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="notice-modal-title"
+        >
             <h3 id="notice-modal-title"></h3>
             <p class="modal-message"></p>
             <div class="modal-actions">
@@ -352,16 +658,20 @@ function noticeModal(title, message) {
     };
 
     okButton.addEventListener("click", close);
+
     overlay.addEventListener("click", event => {
         if (event.target === overlay) close();
     });
 
     document.addEventListener("keydown", onKey);
     document.body.append(overlay);
+
     okButton.focus();
 }
 
-// ---------- AUTH AUDIT LOGGING ----------
+// ============================================================
+// AUTH AUDIT LOGGING
+// ============================================================
 
 async function writeFarmerAuthAudit(action, userId) {
     if (!userId) return;
@@ -373,7 +683,7 @@ async function writeFarmerAuthAudit(action, userId) {
             p_target_user_id: userId,
             p_old_data: {},
             p_new_data: {
-                role: "farmer",
+                role: FARMER_ROLE,
                 event: action === "logout"
                     ? "Farmer logged out"
                     : action
@@ -389,18 +699,24 @@ async function writeFarmerAuthAudit(action, userId) {
     }
 }
 
-// ---------- LOGOUT ----------
+// ============================================================
+// LOGOUT
+// ============================================================
 
 async function logout() {
-    if (!currentUser || !logoutButton || logoutButton.disabled) return;
+    if (!state.user || !logoutButton || logoutButton.disabled) {
+        return;
+    }
 
     logoutButton.disabled = true;
     logoutButton.textContent = "Logging out...";
 
     try {
-        // Record logout before ending the authenticated session.
         try {
-            await writeFarmerAuthAudit("logout", currentUser.id);
+            await writeFarmerAuthAudit(
+                "logout",
+                state.user.id
+            );
         } catch (auditError) {
             console.error(
                 "Farmer logout audit request failed:",
@@ -415,26 +731,114 @@ async function logout() {
         window.location.replace("../../login.html");
 
     } catch (error) {
-        console.error("Logout failed:", error);
+        console.error("Farmer logout failed:", error);
 
         logoutButton.disabled = false;
         logoutButton.innerHTML = logoutDefaultHTML;
 
-        noticeModal("Logout failed", "Unable to log out. Please try again.");
+        noticeModal(
+            "Logout failed",
+            "Unable to log out. Please try again."
+        );
     }
 }
 
 logoutButton?.addEventListener("click", logout);
 
-// ---------- COMING SOON ----------
+// ============================================================
+// COMING SOON
+// ============================================================
 
 document.querySelectorAll("[data-coming-soon]").forEach(link => {
     link.addEventListener("click", event => {
         event.preventDefault();
-        noticeModal("Coming Soon", "This feature is not yet available.");
+
+        noticeModal(
+            "Coming Soon",
+            "This feature is not yet available."
+        );
     });
 });
 
-// ---------- INITIALIZE ----------
+// ============================================================
+// INITIALIZATION
+// ============================================================
 
-initializeFarmerPermissions();
+async function boot() {
+    document.body.classList.add("permissions-loading");
+
+    try {
+        const profile = await requireFarmer();
+
+        if (!profile) return;
+
+        state.profile = profile;
+        state.user = {
+            id: profile.user_id,
+            email: profile.email,
+            user_metadata: profile.user_metadata
+        };
+        state.avatarPath = profile.avatar_path;
+
+        if (farmerName) {
+            farmerName.textContent = profile.full_name;
+        }
+
+        if (welcomeName) {
+            welcomeName.textContent = profile.full_name
+                .trim()
+                .split(/\s+/)[0];
+        }
+
+        if (todayLabel) {
+            todayLabel.textContent = new Date().toLocaleDateString(
+                "en-PH",
+                {
+                    weekday: "long",
+                    year: "numeric",
+                    month: "long",
+                    day: "numeric"
+                }
+            );
+        }
+
+        const avatarReady = renderProfileAvatar(profile);
+
+        const permissionMap = await loadFarmerPermissions();
+
+        const currentPage = getCurrentPage();
+        const currentPermission = getPermissionForPage(currentPage);
+
+        if (
+            currentPermission &&
+            permissionMap.get(currentPage) !== true
+        ) {
+            showAccessDenied();
+            return;
+        }
+
+        await avatarReady;
+
+    } catch (error) {
+        console.error(
+            "Farmer initialization failed:",
+            error
+        );
+
+        if (mainContent) {
+            mainContent.innerHTML = `
+                <div class="error-message">
+                    <h2>Unable to load this page</h2>
+                    <p>
+                        Please refresh the page or log in again.
+                    </p>
+                </div>
+            `;
+        }
+
+    } finally {
+        document.body.classList.remove("permissions-loading");
+    }
+}
+
+boot();

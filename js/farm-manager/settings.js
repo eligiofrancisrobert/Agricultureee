@@ -7,7 +7,16 @@ const OTP_LENGTH = 6;
 const OTP_COOLDOWN = 60;
 const FM_ROLE = 'farm_manager';
 
-// Module-level para ma-clear ng cleanup() at ng susunod na render().
+const PROFILE_BUCKET = 'change-profile';
+const PROFILE_MAX_SIZE = 3 * 1024 * 1024;
+const PROFILE_CACHE_TTL = 55 * 60 * 1000;
+
+const PROFILE_ALLOWED_TYPES = [
+    'image/jpeg',
+    'image/png',
+    'image/webp'
+];
+
 let cooldownTimer = null;
 
 const stopCooldownTimer = () => {
@@ -15,8 +24,10 @@ const stopCooldownTimer = () => {
     cooldownTimer = null;
 };
 
-/* ---------- Data ---------- */
-/** Read the current Supabase Auth email and account timestamps. */
+/* ============================================================
+   DATA
+   ============================================================ */
+
 async function loadAccount() {
     const {
         data: { user },
@@ -25,15 +36,22 @@ async function loadAccount() {
 
     if (error) throw error;
 
+    if (!user) {
+        throw new Error('No authenticated user found.');
+    }
+
     return {
-        id: user?.id || null,
-        email: user?.email || '',
-        createdAt: user?.created_at || '',
-        lastSignIn: user?.last_sign_in_at || ''
+        id: user.id,
+        email: user.email || '',
+        createdAt: user.created_at || '',
+        lastSignIn: user.last_sign_in_at || '',
+        avatarPath: user.user_metadata?.avatar_path || ''
     };
 }
 
-/* ---------- AUTH AUDIT LOG ---------- */
+/* ============================================================
+   AUTH AUDIT LOG
+   ============================================================ */
 
 async function writeAuthAudit(action, userId, newData = {}) {
     if (!userId) return false;
@@ -70,16 +88,19 @@ async function writeAuthAudit(action, userId, newData = {}) {
     }
 }
 
-/* ---------- Helpers ---------- */
-const initials = (name) =>
+/* ============================================================
+   HELPERS
+   ============================================================ */
+
+const initials = name =>
     (name || 'FM')
         .split(/\s+/)
         .filter(Boolean)
         .slice(0, 2)
-        .map((part) => part[0].toUpperCase())
+        .map(part => part[0].toUpperCase())
         .join('');
 
-const formatDay = (value) => {
+const formatDay = value => {
     const date = new Date(value);
 
     return value && !Number.isNaN(date.getTime())
@@ -91,7 +112,7 @@ const formatDay = (value) => {
         : '';
 };
 
-const formatDateTime = (value) => {
+const formatDateTime = value => {
     const date = new Date(value);
 
     return value && !Number.isNaN(date.getTime())
@@ -105,8 +126,6 @@ const formatDateTime = (value) => {
         : '';
 };
 
-// Advisory only: it never blocks saving a password that meets the minimum.
-/** Calculate the advisory password meter score and presentation values. */
 function passwordStrength(password) {
     const points = [
         password.length >= MIN_PASSWORD_LENGTH,
@@ -116,11 +135,35 @@ function passwordStrength(password) {
         /[^A-Za-z0-9]/.test(password)
     ].filter(Boolean).length;
 
-    if (points <= 1) return { label: 'Weak', color: 'var(--error)', percent: 25 };
-    if (points <= 3) return { label: 'Fair', color: 'var(--warning)', percent: 55 };
-    if (points === 4) return { label: 'Good', color: 'var(--success)', percent: 80 };
+    if (points <= 1) {
+        return {
+            label: 'Weak',
+            color: 'var(--error)',
+            percent: 25
+        };
+    }
 
-    return { label: 'Strong', color: 'var(--success)', percent: 100 };
+    if (points <= 3) {
+        return {
+            label: 'Fair',
+            color: 'var(--warning)',
+            percent: 55
+        };
+    }
+
+    if (points === 4) {
+        return {
+            label: 'Good',
+            color: 'var(--success)',
+            percent: 80
+        };
+    }
+
+    return {
+        label: 'Strong',
+        color: 'var(--success)',
+        percent: 100
+    };
 }
 
 const field = (label, value) =>
@@ -135,14 +178,635 @@ const panelHeader = (title, subtitle, extra = '') =>
     h(
         'div',
         { class: 'fm-settings-panel-header' },
-        h('div', {}, h('h3', {}, title), h('p', {}, subtitle)),
+        h(
+            'div',
+            {},
+            h('h3', {}, title),
+            h('p', {}, subtitle)
+        ),
         extra
     );
 
-/* ---------- Panels ---------- */
+/* ============================================================
+   PROFILE PICTURE HELPERS
+   ============================================================ */
+
+function getProfileExtension(file) {
+    const extensions = {
+        'image/jpeg': 'jpg',
+        'image/png': 'png',
+        'image/webp': 'webp'
+    };
+
+    return extensions[file.type] || null;
+}
+
+function getProfileCacheKey(userId, path) {
+    return `fm_avatar_${userId}_${path}`;
+}
+
+function cacheProfileImage(userId, path, signedUrl) {
+    if (!userId || !path || !signedUrl) return;
+
+    try {
+        sessionStorage.setItem(
+            getProfileCacheKey(userId, path),
+            JSON.stringify({
+                url: signedUrl,
+                expiresAt: Date.now() + PROFILE_CACHE_TTL
+            })
+        );
+    } catch (error) {
+        console.warn('Unable to cache profile picture:', error);
+    }
+}
+
+function clearProfileImageCache(userId, path) {
+    if (!userId || !path) return;
+
+    try {
+        sessionStorage.removeItem(
+            getProfileCacheKey(userId, path)
+        );
+    } catch (error) {
+        console.warn('Unable to clear profile picture cache:', error);
+    }
+}
+
+async function getProfileSignedUrl(path, userId = null) {
+    if (!path) return null;
+
+    if (userId) {
+        try {
+            const cached = sessionStorage.getItem(
+                getProfileCacheKey(userId, path)
+            );
+
+            if (cached) {
+                const parsed = JSON.parse(cached);
+
+                if (
+                    parsed?.url &&
+                    parsed?.expiresAt > Date.now()
+                ) {
+                    return parsed.url;
+                }
+
+                clearProfileImageCache(userId, path);
+            }
+        } catch (error) {
+            console.warn('Unable to read profile picture cache:', error);
+        }
+    }
+
+    const { data, error } = await supabase.storage
+        .from(PROFILE_BUCKET)
+        .createSignedUrl(path, 3600);
+
+    if (error) {
+        console.error('Profile signed URL failed:', error);
+        return null;
+    }
+
+    const signedUrl = data?.signedUrl || null;
+
+    if (signedUrl && userId) {
+        cacheProfileImage(userId, path, signedUrl);
+    }
+
+    return signedUrl;
+}
+
+function renderAvatar(element, name, imageUrl) {
+    if (!element) return;
+
+    const fallback = initials(name);
+
+    element.replaceChildren();
+
+    if (!imageUrl) {
+        element.textContent = fallback;
+        return;
+    }
+
+    const image = document.createElement('img');
+
+    image.src = imageUrl;
+    image.alt = 'Profile picture';
+    image.loading = 'eager';
+    image.decoding = 'async';
+
+    image.style.width = '100%';
+    image.style.height = '100%';
+    image.style.objectFit = 'cover';
+    image.style.objectPosition = 'center 20%';
+    image.style.borderRadius = 'inherit';
+    image.style.display = 'block';
+
+    image.addEventListener('error', () => {
+        element.replaceChildren(
+            document.createTextNode(fallback)
+        );
+    }, { once: true });
+
+    element.appendChild(image);
+}
+
+async function refreshFarmManagerAvatar(path, name, userId) {
+    const headerAvatar = document.getElementById('fmAvatar');
+
+    if (!headerAvatar) return;
+
+    try {
+        const signedUrl = path
+            ? await getProfileSignedUrl(path, userId)
+            : null;
+
+        renderAvatar(headerAvatar, name, signedUrl);
+
+    } catch (error) {
+        console.error(
+            'Unable to refresh Farm Manager avatar:',
+            error
+        );
+
+        renderAvatar(headerAvatar, name, null);
+    }
+}
+
+/* ============================================================
+   CHANGE PROFILE PICTURE MODAL
+   ============================================================ */
+
+function openProfilePictureModal({
+    user,
+    name,
+    currentPath,
+    onSaved
+}) {
+    if (!user?.id) {
+        toast('Unable to identify your account.');
+        return;
+    }
+
+    const existingModal = document.querySelector(
+        '.fm-profile-modal'
+    );
+
+    if (existingModal) existingModal.remove();
+
+    let selectedFile = null;
+    let previewUrl = null;
+    let saving = false;
+
+    const fileInput = h('input', {
+        type: 'file',
+        accept: PROFILE_ALLOWED_TYPES.join(',')
+    });
+
+    fileInput.hidden = true;
+
+    const preview = h(
+        'div',
+        { class: 'fm-profile-modal-preview' },
+        initials(name)
+    );
+
+    const fileName = h(
+        'p',
+        { class: 'fm-profile-modal-file-name' },
+        'No image selected'
+    );
+
+    const message = h(
+        'p',
+        {
+            class: 'fm-profile-modal-message fm-settings-msg error',
+            'aria-live': 'polite'
+        }
+    );
+
+    message.hidden = true;
+
+    const chooseButton = h(
+        'button',
+        {
+            type: 'button',
+            class: 'fm-button fm-button-secondary'
+        },
+        'Choose image'
+    );
+
+    const cancelButton = h(
+        'button',
+        {
+            type: 'button',
+            class: 'fm-button fm-button-secondary'
+        },
+        'Cancel'
+    );
+
+    const saveButton = h(
+        'button',
+        {
+            type: 'button',
+            class: 'fm-button',
+            disabled: true
+        },
+        'Save picture'
+    );
+
+    const closeButton = h(
+        'button',
+        {
+            type: 'button',
+            class: 'fm-profile-modal-close',
+            'aria-label': 'Close'
+        },
+        '×'
+    );
+
+    const modalContent = h(
+        'div',
+        {
+            class: 'fm-profile-modal-content',
+            role: 'dialog',
+            'aria-modal': 'true',
+            'aria-labelledby': 'fmProfileModalTitle'
+        },
+
+        h(
+            'div',
+            { class: 'fm-profile-modal-header' },
+            h(
+                'h3',
+                { id: 'fmProfileModalTitle' },
+                'Change profile picture'
+            ),
+            closeButton
+        ),
+
+        h(
+            'p',
+            { class: 'fm-profile-modal-description' },
+            'Choose a JPG, PNG, or WEBP image (maximum 3 MB).'
+        ),
+
+        preview,
+        fileName,
+        fileInput,
+        message,
+
+        h(
+            'div',
+            { class: 'fm-profile-modal-actions' },
+            chooseButton,
+            cancelButton,
+            saveButton
+        )
+    );
+
+    const modal = h(
+        'div',
+        {
+            class: 'fm-profile-modal'
+        },
+        modalContent
+    );
+
+    const clearPreview = () => {
+        if (previewUrl) {
+            URL.revokeObjectURL(previewUrl);
+            previewUrl = null;
+        }
+    };
+
+    const showError = text => {
+        message.textContent = text;
+        message.hidden = false;
+        message.classList.add('error');
+    };
+
+    const clearError = () => {
+        message.textContent = '';
+        message.hidden = true;
+    };
+
+    const closeModal = () => {
+        if (saving) return;
+
+        clearPreview();
+        document.removeEventListener('keydown', handleEscape);
+        modal.remove();
+    };
+
+    const handleEscape = event => {
+        if (event.key === 'Escape' && modal.isConnected) {
+            closeModal();
+        }
+    };
+
+    chooseButton.addEventListener('click', () => {
+        if (!saving) fileInput.click();
+    });
+
+    fileInput.addEventListener('change', () => {
+        clearError();
+
+        const file = fileInput.files?.[0];
+
+        if (!file) return;
+
+        if (!PROFILE_ALLOWED_TYPES.includes(file.type)) {
+            fileInput.value = '';
+            selectedFile = null;
+            saveButton.disabled = true;
+            fileName.textContent = 'No image selected';
+
+            showError(
+                'Please choose a JPG, PNG, or WEBP image.'
+            );
+
+            return;
+        }
+
+        if (file.size > PROFILE_MAX_SIZE) {
+            fileInput.value = '';
+            selectedFile = null;
+            saveButton.disabled = true;
+            fileName.textContent = 'No image selected';
+
+            showError('Image must not exceed 3 MB.');
+
+            return;
+        }
+
+        clearPreview();
+
+        selectedFile = file;
+        previewUrl = URL.createObjectURL(file);
+
+        const image = document.createElement('img');
+
+        image.src = previewUrl;
+        image.alt = 'New profile picture preview';
+        image.style.width = '100%';
+        image.style.height = '100%';
+        image.style.borderRadius = 'inherit';
+        image.style.objectFit = 'cover';
+        image.style.objectPosition = 'center';
+
+        preview.replaceChildren(image);
+
+        fileName.textContent = file.name;
+        saveButton.disabled = false;
+    });
+
+    cancelButton.addEventListener('click', closeModal);
+    closeButton.addEventListener('click', closeModal);
+
+    modal.addEventListener('click', event => {
+        if (event.target === modal) {
+            closeModal();
+        }
+    });
+
+    document.addEventListener('keydown', handleEscape);
+
+    saveButton.addEventListener('click', async () => {
+        if (saving) return;
+
+        clearError();
+
+        if (!selectedFile) {
+            showError('Please choose an image first.');
+            return;
+        }
+
+        const extension = getProfileExtension(selectedFile);
+
+        if (!extension) {
+            showError('Unsupported image format.');
+            return;
+        }
+
+        saving = true;
+
+        chooseButton.disabled = true;
+        cancelButton.disabled = true;
+        closeButton.disabled = true;
+        saveButton.disabled = true;
+        saveButton.textContent = 'Uploading...';
+
+        message.hidden = false;
+        message.textContent = 'Uploading your profile picture...';
+
+        let uploadedPath = null;
+        let metadataUpdated = false;
+
+        try {
+            const {
+                data: currentUserResult,
+                error: currentUserError
+            } = await supabase.auth.getUser();
+
+            if (currentUserError) throw currentUserError;
+
+            const currentUser = currentUserResult?.user;
+
+            if (!currentUser || currentUser.id !== user.id) {
+                throw new Error(
+                    'Authenticated account could not be verified.'
+                );
+            }
+
+            const previousPath =
+                currentUser.user_metadata?.avatar_path || currentPath || '';
+
+            const filePath =
+                `${user.id}/profile-${Date.now()}.${extension}`;
+
+            const { error: uploadError } = await supabase.storage
+                .from(PROFILE_BUCKET)
+                .upload(filePath, selectedFile, {
+                    cacheControl: '3600',
+                    contentType: selectedFile.type,
+                    upsert: false
+                });
+
+            if (uploadError) throw uploadError;
+
+            uploadedPath = filePath;
+
+            const updatedMetadata = {
+                ...(currentUser.user_metadata || {}),
+                avatar_path: filePath
+            };
+
+            const {
+                data: updateResult,
+                error: updateError
+            } = await supabase.auth.updateUser({
+                data: updatedMetadata
+            });
+
+            if (updateError) throw updateError;
+
+            if (!updateResult?.user) {
+                throw new Error(
+                    'Profile picture metadata could not be confirmed.'
+                );
+            }
+
+            metadataUpdated = true;
+
+            const signedUrl = await getProfileSignedUrl(
+                filePath,
+                user.id
+            );
+
+            onSaved?.({
+                path: filePath,
+                signedUrl
+            });
+
+            renderAvatar(
+                document.getElementById('fmAvatar'),
+                name,
+                signedUrl
+            );
+
+            if (
+                typeof window.refreshFarmManagerAvatar === 'function'
+            ) {
+                await window.refreshFarmManagerAvatar(
+                    filePath,
+                    name,
+                    user.id
+                );
+            }
+
+            if (previousPath && previousPath !== filePath) {
+                clearProfileImageCache(user.id, previousPath);
+
+                const { error: removeError } = await supabase.storage
+                    .from(PROFILE_BUCKET)
+                    .remove([previousPath]);
+
+                if (removeError) {
+                    console.warn(
+                        'Previous profile picture could not be removed:',
+                        removeError
+                    );
+                }
+            }
+
+            toast(
+                signedUrl
+                    ? 'Profile picture updated successfully.'
+                    : 'Profile picture saved. Refresh the page if it does not appear.'
+            );
+
+            clearPreview();
+            document.removeEventListener('keydown', handleEscape);
+            modal.remove();
+
+        } catch (error) {
+            console.error('Profile picture update failed:', error);
+
+            if (uploadedPath && !metadataUpdated) {
+                const { error: cleanupError } = await supabase.storage
+                    .from(PROFILE_BUCKET)
+                    .remove([uploadedPath]);
+
+                if (cleanupError) {
+                    console.warn(
+                        'Unable to clean up failed profile upload:',
+                        cleanupError
+                    );
+                }
+            }
+
+            showError(
+                error?.message ||
+                'Could not update your profile picture. Please try again.'
+            );
+
+            saving = false;
+
+            chooseButton.disabled = false;
+            cancelButton.disabled = false;
+            closeButton.disabled = false;
+            saveButton.disabled = !selectedFile;
+            saveButton.textContent = 'Save picture';
+        }
+    });
+
+    document.body.appendChild(modal);
+    cancelButton.focus();
+}
+
+/* ============================================================
+   PROFILE PANEL
+   ============================================================ */
+
 function profilePanel(staff, farm, account) {
     const name = staff?.full_name?.trim() || 'Farm Manager';
     const isActive = Number(staff?.status_id) === 1;
+
+    let currentAvatarPath = account.avatarPath || '';
+    let currentSignedUrl = null;
+
+    const profileAvatar = h(
+        'span',
+        {
+            class: 'fm-profile-avatar',
+            role: 'button',
+            tabindex: '0',
+            title: 'Change profile picture',
+            'aria-label': 'Change profile picture'
+        },
+        initials(name)
+    );
+
+    profileAvatar.style.cursor = 'pointer';
+
+    const openChangePicture = () => {
+        openProfilePictureModal({
+            user: { id: account.id },
+            name,
+            currentPath: currentAvatarPath,
+
+            onSaved: ({ path, signedUrl }) => {
+                currentAvatarPath = path;
+                currentSignedUrl = signedUrl;
+
+                renderAvatar(
+                    profileAvatar,
+                    name,
+                    signedUrl
+                );
+
+                renderAvatar(
+                    document.getElementById('fmAvatar'),
+                    name,
+                    signedUrl
+                );
+            }
+        });
+    };
+
+    profileAvatar.addEventListener(
+        'click',
+        openChangePicture
+    );
+
+    profileAvatar.addEventListener('keydown', event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            openChangePicture();
+        }
+    });
 
     const copyEmail = account.email
         ? h(
@@ -154,8 +818,8 @@ function profilePanel(staff, farm, account) {
                     try {
                         await navigator.clipboard.writeText(account.email);
                         toast('Email copied.');
-                    } catch (err) {
-                        console.error('Copy failed:', err);
+                    } catch (error) {
+                        console.error('Copy failed:', error);
                         toast('Could not copy the email.');
                     }
                 }
@@ -164,29 +828,78 @@ function profilePanel(staff, farm, account) {
         )
         : '';
 
+    if (currentAvatarPath) {
+        getProfileSignedUrl(
+            currentAvatarPath,
+            account.id
+        )
+            .then(signedUrl => {
+                if (!signedUrl) return;
+
+                currentSignedUrl = signedUrl;
+
+                renderAvatar(
+                    profileAvatar,
+                    name,
+                    signedUrl
+                );
+
+                renderAvatar(
+                    document.getElementById('fmAvatar'),
+                    name,
+                    signedUrl
+                );
+            })
+            .catch(error => {
+                console.error(
+                    'Unable to load profile picture:',
+                    error
+                );
+            });
+    } else {
+        renderAvatar(profileAvatar, name, null);
+        renderAvatar(
+            document.getElementById('fmAvatar'),
+            name,
+            null
+        );
+    }
+
     return h(
         'section',
         { class: 'fm-settings-panel' },
+
         panelHeader(
             'Profile',
             'Your account details',
             h('span', { class: 'fm-pill' }, 'Farm Manager')
         ),
+
         h(
             'div',
             { class: 'fm-profile-head' },
-            h('span', { class: 'fm-profile-avatar' }, initials(name)),
+
+            profileAvatar,
+
             h(
                 'div',
                 { class: 'fm-profile-main' },
                 h('b', {}, name),
-                h('small', {}, account.email || 'No email on file')
+                h('small', {}, account.email || 'No email on file'),
+                h(
+                    'small',
+                    { class: 'muted' },
+                    'Click your profile picture to change it.'
+                )
             ),
+
             copyEmail
         ),
+
         h(
             'div',
             { class: 'fm-settings-fields' },
+
             field('Full name', name),
             field('Email', account.email),
             field('Role', 'Farm Manager'),
@@ -200,6 +913,10 @@ function profilePanel(staff, farm, account) {
     );
 }
 
+/* ============================================================
+   APPEARANCE PANEL
+   ============================================================ */
+
 function appearancePanel() {
     const html = document.documentElement;
 
@@ -208,7 +925,21 @@ function appearancePanel() {
         'aria-label': 'Dark mode'
     });
 
-    toggle.checked = html.dataset.theme === 'dark';
+    let savedTheme = html.dataset.theme;
+
+    if (!savedTheme) {
+        try {
+            savedTheme =
+                localStorage.getItem('theme') || 'light';
+        } catch (error) {
+            console.warn(
+                'Unable to read theme preference:',
+                error
+            );
+        }
+    }
+
+    toggle.checked = savedTheme === 'dark';
 
     toggle.addEventListener('change', () => {
         const next = toggle.checked ? 'dark' : 'light';
@@ -218,27 +949,47 @@ function appearancePanel() {
         try {
             localStorage.setItem('theme', next);
         } catch (error) {
-            console.warn('Unable to save theme preference:', error);
+            console.warn(
+                'Unable to save theme preference:',
+                error
+            );
         }
     });
 
     return h(
         'section',
         { class: 'fm-settings-panel' },
-        panelHeader('Appearance', 'Choose how the dashboard looks'),
+
+        panelHeader(
+            'Appearance',
+            'Choose how the dashboard looks'
+        ),
+
         h(
             'ul',
             { class: 'fm-settings-list' },
+
             h(
                 'li',
                 {},
+
                 h(
                     'div',
                     {},
                     h('p', {}, 'Dark mode'),
-                    h('small', {}, 'Use a darker theme that is easier on the eyes.')
+                    h(
+                        'small',
+                        {},
+                        'Use a darker theme that is easier on the eyes.'
+                    )
                 ),
-                h('label', { class: 'fm-switch' }, toggle, h('span'))
+
+                h(
+                    'label',
+                    { class: 'fm-switch' },
+                    toggle,
+                    h('span')
+                )
             )
         )
     );
@@ -253,44 +1004,62 @@ function securityPanel(account) {
     const email = account.email;
     const userId = account.id;
 
-    const message = h("p", { class: "fm-settings-msg error" });
+    const message = h(
+        'p',
+        { class: 'fm-settings-msg error' }
+    );
+
     message.hidden = true;
 
-    const newPassword = h("input", {
-        class: "fm-form-input",
-        id: "fmNewPassword",
-        type: "password",
-        autocomplete: "new-password",
+    const newPassword = h('input', {
+        class: 'fm-form-input',
+        id: 'fmNewPassword',
+        type: 'password',
+        autocomplete: 'new-password',
         placeholder: `At least ${MIN_PASSWORD_LENGTH} characters`
     });
 
-    const confirmPassword = h("input", {
-        class: "fm-form-input",
-        id: "fmConfirmPassword",
-        type: "password",
-        autocomplete: "new-password",
-        placeholder: "Re-enter the new password"
+    const confirmPassword = h('input', {
+        class: 'fm-form-input',
+        id: 'fmConfirmPassword',
+        type: 'password',
+        autocomplete: 'new-password',
+        placeholder: 'Re-enter the new password'
     });
 
     const submit = h(
-        "button",
-        { class: "fm-button", type: "submit" },
-        "Send OTP"
+        'button',
+        {
+            class: 'fm-button',
+            type: 'submit'
+        },
+        'Send OTP'
     );
 
-    const strengthFill = h("div", { class: "fm-strength-fill" });
-    const strengthText = h("small", {});
+    const strengthFill = h(
+        'div',
+        { class: 'fm-strength-fill' }
+    );
+
+    const strengthText = h('small', {});
 
     const strength = h(
-        "div",
-        { class: "fm-strength", "aria-live": "polite" },
-        h("div", { class: "fm-strength-bar" }, strengthFill),
+        'div',
+        {
+            class: 'fm-strength',
+            'aria-live': 'polite'
+        },
+        h(
+            'div',
+            { class: 'fm-strength-bar' },
+            strengthFill
+        ),
         strengthText
     );
 
     strength.hidden = true;
 
-    newPassword.addEventListener("input", () => {
+    newPassword.addEventListener('input', () => {
         if (!newPassword.value) {
             strength.hidden = true;
             return;
@@ -301,56 +1070,55 @@ function securityPanel(account) {
         strength.hidden = false;
         strengthFill.style.width = `${result.percent}%`;
         strengthFill.style.background = result.color;
-        strengthText.textContent = `Password strength: ${result.label}`;
+        strengthText.textContent =
+            `Password strength: ${result.label}`;
     });
 
-    const showToggle = h("input", {
-        type: "checkbox",
-        id: "fmShowPasswords"
+    const showToggle = h('input', {
+        type: 'checkbox',
+        id: 'fmShowPasswords'
     });
 
-    showToggle.addEventListener("change", () => {
-        const type = showToggle.checked ? "text" : "password";
+    showToggle.addEventListener('change', () => {
+        const type = showToggle.checked ? 'text' : 'password';
 
         newPassword.type = type;
         confirmPassword.type = type;
     });
 
-    /* ---------- OTP State ---------- */
-
     let otpSent = false;
     let verified = false;
     let submitting = false;
 
-    const otpInput = h("input", {
-        class: "fm-form-input",
-        id: "fmOtp",
-        type: "text",
-        inputmode: "numeric",
-        autocomplete: "one-time-code",
+    const otpInput = h('input', {
+        class: 'fm-form-input',
+        id: 'fmOtp',
+        type: 'text',
+        inputmode: 'numeric',
+        autocomplete: 'one-time-code',
         maxlength: String(OTP_LENGTH),
         placeholder: `Enter your ${OTP_LENGTH}-digit verification code`
     });
 
-    otpInput.addEventListener("input", () => {
+    otpInput.addEventListener('input', () => {
         otpInput.value = otpInput.value
-            .replace(/\D/g, "")
+            .replace(/\D/g, '')
             .slice(0, OTP_LENGTH);
     });
 
     const resend = h(
-        "button",
+        'button',
         {
-            class: "fm-button fm-button-secondary",
-            type: "button"
+            class: 'fm-button fm-button-secondary',
+            type: 'button'
         },
-        "Resend code"
+        'Resend code'
     );
 
     const otpBox = h(
-        "div",
-        { class: "fm-settings-form-field" },
-        h("label", { for: "fmOtp" }, "Verification code (OTP)"),
+        'div',
+        { class: 'fm-settings-form-field' },
+        h('label', { for: 'fmOtp' }, 'Verification code (OTP)'),
         otpInput,
         resend
     );
@@ -359,12 +1127,11 @@ function securityPanel(account) {
     resend.hidden = true;
 
     const buttonText = () => {
-        if (!otpSent) return "Send OTP";
-        if (verified) return "Change password";
-        return "Verify and change password";
-    };
+        if (!otpSent) return 'Send OTP';
+        if (verified) return 'Change password';
 
-    /* ---------- Message Helper ---------- */
+        return 'Verify and change password';
+    };
 
     const showError = text => {
         message.textContent = text;
@@ -372,17 +1139,15 @@ function securityPanel(account) {
     };
 
     const clearError = () => {
-        message.textContent = "";
+        message.textContent = '';
         message.hidden = true;
     };
-
-    /* ---------- Cooldown ---------- */
 
     const resetResend = () => {
         stopCooldownTimer();
 
         resend.disabled = false;
-        resend.textContent = "Resend code";
+        resend.textContent = 'Resend code';
     };
 
     const startCooldown = () => {
@@ -405,26 +1170,15 @@ function securityPanel(account) {
         }, 1000);
     };
 
-    /* ---------- Send Recovery OTP ---------- */
-
     const sendOtp = async () => {
         if (!email) {
-            throw new Error("Your account email address is unavailable.");
+            throw new Error(
+                'Your account email address is unavailable.'
+            );
         }
 
-        /*
-         * IMPORTANT:
-         * resetPasswordForEmail() sends the RECOVERY email.
-         *
-         * The Supabase Recovery email template must use:
-         * {{ .Token }}
-         *
-         * Do not replace this with signInWithOtp().
-         */
-
-        const { error } = await supabase.auth.resetPasswordForEmail(
-            email
-        );
+        const { error } =
+            await supabase.auth.resetPasswordForEmail(email);
 
         if (error) throw error;
 
@@ -434,15 +1188,13 @@ function securityPanel(account) {
         otpBox.hidden = false;
         resend.hidden = false;
 
-        otpInput.value = "";
+        otpInput.value = '';
         otpInput.disabled = false;
 
         startCooldown();
 
-        toast("Verification code sent to your email.");
+        toast('Verification code sent to your email.');
     };
-
-    /* ---------- Verify Recovery OTP ---------- */
 
     const verifyRecoveryOtp = async () => {
         const code = otpInput.value.trim();
@@ -456,30 +1208,47 @@ function securityPanel(account) {
         const { error } = await supabase.auth.verifyOtp({
             email,
             token: code,
-            type: "recovery"
+            type: 'recovery'
         });
 
         if (error) {
-            console.error("Recovery OTP verification failed:", error);
+            console.error(
+                'Recovery OTP verification failed:',
+                error
+            );
 
             throw new Error(
-                "Wrong or expired verification code. Please try again."
+                'Wrong or expired verification code. Please try again.'
             );
         }
 
         verified = true;
-
-        // Isang beses lang magagamit ang code, kaya i-lock na.
         otpInput.disabled = true;
 
-        toast("Verification successful.");
+        toast('Verification successful.');
     };
-
-    /* ---------- Update Password ---------- */
 
     const updatePassword = async () => {
         if (!verified) {
-            throw new Error("Please verify your email code first.");
+            throw new Error(
+                'Please verify your email code first.'
+            );
+        }
+
+        const {
+            data: userResult,
+            error: userError
+        } = await supabase.auth.getUser();
+
+        if (userError) throw userError;
+
+        if (
+            !userResult?.user?.id ||
+            userResult.user.id !== userId
+        ) {
+            throw new Error(
+                'Authenticated account could not be verified. Please refresh and try again.'
+            );
         }
 
         const { error } = await supabase.auth.updateUser({
@@ -488,74 +1257,84 @@ function securityPanel(account) {
 
         if (error) throw error;
 
-        // Log only after the password update succeeds.
-        await writeAuthAudit('password_changed', userId, {
-            method: 'email_otp_recovery'
-        });
+        await writeAuthAudit(
+            'password_changed',
+            userId,
+            {
+                method: 'email_otp_recovery'
+            }
+        );
     };
 
-    /* ---------- Form ---------- */
-
     const form = h(
-        "form",
-        { class: "fm-settings-form", novalidate: "" },
+        'form',
+        {
+            class: 'fm-settings-form',
+            novalidate: ''
+        },
 
         h(
-            "div",
-            { class: "fm-settings-form-field" },
-            h("label", { for: "fmNewPassword" }, "New password"),
+            'div',
+            { class: 'fm-settings-form-field' },
+            h('label', { for: 'fmNewPassword' }, 'New password'),
             newPassword
         ),
 
         strength,
 
         h(
-            "div",
-            { class: "fm-settings-form-field" },
-            h("label", { for: "fmConfirmPassword" }, "Confirm new password"),
+            'div',
+            { class: 'fm-settings-form-field' },
+            h('label', { for: 'fmConfirmPassword' }, 'Confirm new password'),
             confirmPassword
         ),
 
         h(
-            "label",
-            { for: "fmShowPasswords", class: "fm-show-passwords" },
+            'label',
+            {
+                for: 'fmShowPasswords',
+                class: 'fm-show-passwords'
+            },
             showToggle,
-            "Show passwords"
+            'Show passwords'
         ),
 
         otpBox,
-
         message,
 
-        h("div", { class: "fm-settings-actions" }, submit)
+        h(
+            'div',
+            { class: 'fm-settings-actions' },
+            submit
+        )
     );
 
-    /* ---------- Resend OTP ---------- */
-
-    resend.addEventListener("click", async () => {
+    resend.addEventListener('click', async () => {
         if (submitting || resend.disabled) return;
 
         clearError();
-
         resend.disabled = true;
 
         try {
             await sendOtp();
             submit.textContent = buttonText();
+
         } catch (error) {
-            console.error("Resend recovery OTP failed:", error);
+            console.error(
+                'Resend recovery OTP failed:',
+                error
+            );
 
             resend.disabled = false;
 
             showError(
-                error?.message || "Could not resend the verification code."
+                error?.message ||
+                'Could not resend the verification code.'
             );
         }
     });
 
-    /* ---------- Submit ---------- */
-
-    form.addEventListener("submit", async event => {
+    form.addEventListener('submit', async event => {
         event.preventDefault();
 
         if (submitting) return;
@@ -570,7 +1349,7 @@ function securityPanel(account) {
         }
 
         if (newPassword.value !== confirmPassword.value) {
-            showError("Passwords do not match.");
+            showError('Passwords do not match.');
             return;
         }
 
@@ -578,31 +1357,23 @@ function securityPanel(account) {
         submit.disabled = true;
 
         try {
-            /* STEP 1: Send recovery OTP */
-
             if (!otpSent) {
-                submit.textContent = "Sending OTP...";
+                submit.textContent = 'Sending OTP...';
 
                 await sendOtp();
 
                 return;
             }
 
-            /* STEP 2: Verify recovery OTP */
-
             if (!verified) {
-                submit.textContent = "Verifying...";
+                submit.textContent = 'Verifying...';
 
                 await verifyRecoveryOtp();
             }
 
-            /* STEP 3: Update password */
-
-            submit.textContent = "Updating password...";
+            submit.textContent = 'Updating password...';
 
             await updatePassword();
-
-            /* STEP 4: Reset form after success */
 
             form.reset();
 
@@ -617,21 +1388,24 @@ function securityPanel(account) {
 
             strength.hidden = true;
 
-            newPassword.type = "password";
-            confirmPassword.type = "password";
+            newPassword.type = 'password';
+            confirmPassword.type = 'password';
 
             showToggle.checked = false;
 
             clearError();
 
-            toast("Password updated successfully.");
+            toast('Password updated successfully.');
 
         } catch (error) {
-            console.error("Password recovery failed:", error);
+            console.error(
+                'Password recovery failed:',
+                error
+            );
 
             showError(
                 error?.message ||
-                "Could not complete password recovery. Please try again."
+                'Could not complete password recovery. Please try again.'
             );
 
         } finally {
@@ -642,12 +1416,12 @@ function securityPanel(account) {
     });
 
     return h(
-        "section",
-        { class: "fm-settings-panel" },
+        'section',
+        { class: 'fm-settings-panel' },
 
         panelHeader(
-            "Security",
-            "Change the password you use to sign in"
+            'Security',
+            'Change the password you use to sign in'
         ),
 
         form
@@ -659,25 +1433,32 @@ function securityPanel(account) {
    ============================================================ */
 
 function sessionsPanel(userId) {
-    const message = h("p", { class: "fm-settings-msg error" });
+    const message = h(
+        'p',
+        { class: 'fm-settings-msg error' }
+    );
+
     message.hidden = true;
 
     const button = h(
-        "button",
-        { class: "fm-button fm-button-secondary", type: "button" },
-        "Sign out other devices"
+        'button',
+        {
+            class: 'fm-button fm-button-secondary',
+            type: 'button'
+        },
+        'Sign out other devices'
     );
 
-    let resetTimer;
+    let resetTimer = null;
 
-    button.addEventListener("click", async () => {
-        if (button.dataset.confirm !== "true") {
-            button.dataset.confirm = "true";
-            button.textContent = "Click again to confirm";
+    button.addEventListener('click', async () => {
+        if (button.dataset.confirm !== 'true') {
+            button.dataset.confirm = 'true';
+            button.textContent = 'Click again to confirm';
 
             resetTimer = setTimeout(() => {
                 delete button.dataset.confirm;
-                button.textContent = "Sign out other devices";
+                button.textContent = 'Sign out other devices';
             }, 4000);
 
             return;
@@ -688,65 +1469,90 @@ function sessionsPanel(userId) {
 
         message.hidden = true;
         button.disabled = true;
-        button.textContent = "Signing out...";
+        button.textContent = 'Signing out...';
 
         try {
             const { error } = await supabase.auth.signOut({
-                scope: "others"
+                scope: 'others'
             });
 
             if (error) throw error;
 
-            // Current session remains active; record the action.
-            await writeAuthAudit('logout_others', userId);
+            await writeAuthAudit(
+                'logout_others',
+                userId
+            );
 
-            toast("Signed out of all other devices.");
+            toast('Signed out of all other devices.');
 
         } catch (error) {
-            console.error("Sign out of other devices failed:", error);
+            console.error(
+                'Sign out of other devices failed:',
+                error
+            );
 
             message.textContent =
                 error?.message ||
-                "Could not sign out other devices. Please try again.";
+                'Could not sign out other devices. Please try again.';
 
             message.hidden = false;
 
         } finally {
             button.disabled = false;
-            button.textContent = "Sign out other devices";
+            button.textContent = 'Sign out other devices';
         }
     });
 
     return h(
-        "section",
-        { class: "fm-settings-panel" },
+        'section',
+        { class: 'fm-settings-panel' },
 
         panelHeader(
-            "Sessions",
-            "Sign out anywhere else your account is signed in"
+            'Sessions',
+            'Sign out anywhere else your account is signed in'
         ),
 
         h(
-            "div",
-            { class: "fm-settings-form" },
+            'div',
+            { class: 'fm-settings-form' },
             message,
-            h("div", { class: "fm-settings-actions" }, button)
+
+            h(
+                'div',
+                { class: 'fm-settings-actions' },
+                button
+            )
         )
     );
 }
 
-/* ---------- Page ---------- */
-/** Render profile, appearance, security, and session settings panels. */
+/* ============================================================
+   PAGE RENDER
+   ============================================================ */
+
 export async function render(root, ctx) {
+    if (!root) {
+        throw new Error(
+            'Farm Manager Settings requires a root element.'
+        );
+    }
+
     stopCooldownTimer();
 
-    const page = h('section', { class: 'fm-settings' });
+    const page = h(
+        'section',
+        { class: 'fm-settings' }
+    );
 
     const heading = h(
         'div',
         { class: 'fm-page-heading' },
         h('h1', {}, 'Settings'),
-        h('p', { class: 'muted' }, 'Manage your profile and how the dashboard looks.')
+        h(
+            'p',
+            { class: 'muted' },
+            'Manage your profile and how the dashboard looks.'
+        )
     );
 
     const holder = h('div');
@@ -755,7 +1561,13 @@ export async function render(root, ctx) {
     root.replaceChildren(page);
 
     const load = async () => {
-        holder.replaceChildren(h('p', { class: 'muted' }, 'Loading settings...'));
+        holder.replaceChildren(
+            h(
+                'p',
+                { class: 'muted' },
+                'Loading settings...'
+            )
+        );
 
         try {
             const account = await loadAccount();
@@ -764,21 +1576,37 @@ export async function render(root, ctx) {
                 h(
                     'div',
                     { class: 'fm-settings-grid' },
-                    profilePanel(ctx.staff, ctx.assignedFarm || ctx.farm, account),
+
+                    profilePanel(
+                        ctx?.staff,
+                        ctx?.assignedFarm || ctx?.farm,
+                        account
+                    ),
+
                     h(
                         'div',
                         { class: 'fm-settings-stack' },
+
                         appearancePanel(),
                         securityPanel(account),
                         sessionsPanel(account.id)
                     )
                 )
             );
-        } catch (err) {
-            console.error('Failed to load settings:', err);
+
+        } catch (error) {
+            console.error(
+                'Failed to load Farm Manager settings:',
+                error
+            );
 
             holder.replaceChildren(
-                h('p', { class: 'fm-settings-msg error' }, 'Could not load your settings.'),
+                h(
+                    'p',
+                    { class: 'fm-settings-msg error' },
+                    'Could not load your settings.'
+                ),
+
                 h(
                     'button',
                     {
@@ -795,6 +1623,14 @@ export async function render(root, ctx) {
     await load();
 }
 
+/* ============================================================
+   CLEANUP
+   ============================================================ */
+
 export function cleanup() {
     stopCooldownTimer();
+
+    const modal = document.querySelector('.fm-profile-modal');
+
+    if (modal) modal.remove();
 }

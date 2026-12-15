@@ -1,6 +1,11 @@
 
 import { supabase } from '../connection.js';
 import { h, toast } from '../admin/ui.js';
+
+import {
+    initializeOnlineIndicator,
+    cleanupOnlineIndicator
+} from '../shared/online-status.js';
 import {
     initNotifications,
     cleanupNotifications
@@ -8,6 +13,10 @@ import {
 
 const WAREHOUSE_OFFICER_ROLE_ID = 2;
 const ACTIVE_STATUS_ID = 1;
+
+const PROFILE_BUCKET = 'change-profile';
+const PROFILE_SIGNED_URL_TTL = 3600;
+const PROFILE_CACHE_TTL = 55 * 60 * 1000;
 
 const TITLES = {
     dashboard: 'Dashboard',
@@ -47,10 +56,174 @@ let activeViewModule = null;
 let permissionState = new Map();
 
 // ============================================================
+// PROFILE AVATAR
+// ============================================================
+
+function getProfileCacheKey(userId, avatarPath) {
+    return `wo_avatar_${userId}_${avatarPath}`;
+}
+
+function getCachedProfileImageUrl(userId, avatarPath) {
+    if (!userId || !avatarPath) return null;
+
+    try {
+        const cached = sessionStorage.getItem(
+            getProfileCacheKey(userId, avatarPath)
+        );
+
+        if (!cached) return null;
+
+        const parsed = JSON.parse(cached);
+
+        if (
+            !parsed.url ||
+            !parsed.timestamp ||
+            Date.now() - parsed.timestamp > PROFILE_CACHE_TTL
+        ) {
+            sessionStorage.removeItem(
+                getProfileCacheKey(userId, avatarPath)
+            );
+
+            return null;
+        }
+
+        return parsed.url;
+    } catch (error) {
+        console.warn('Unable to read WO avatar cache:', error);
+        return null;
+    }
+}
+
+function cacheProfileImageUrl(userId, avatarPath, url) {
+    if (!userId || !avatarPath || !url) return;
+
+    try {
+        sessionStorage.setItem(
+            getProfileCacheKey(userId, avatarPath),
+            JSON.stringify({
+                url,
+                timestamp: Date.now()
+            })
+        );
+    } catch (error) {
+        console.warn('Unable to cache WO avatar:', error);
+    }
+}
+
+function getProfileInitials(fullName) {
+    return (fullName || 'WO')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((part) => part[0])
+        .slice(0, 2)
+        .join('')
+        .toUpperCase();
+}
+
+function styleProfileAvatar(avatar, imageUrl, initials) {
+    if (!avatar) return;
+
+    avatar.replaceChildren();
+    avatar.textContent = initials;
+
+    avatar.style.backgroundImage = '';
+    avatar.style.backgroundSize = '';
+    avatar.style.backgroundPosition = '';
+    avatar.style.backgroundRepeat = '';
+
+    if (!imageUrl) return;
+
+    const image = document.createElement('img');
+
+    image.src = imageUrl;
+    image.alt = 'Profile picture';
+    image.loading = 'eager';
+    image.decoding = 'async';
+
+    image.style.width = '100%';
+    image.style.height = '100%';
+    image.style.objectFit = 'cover';
+    image.style.borderRadius = 'inherit';
+    image.style.display = 'block';
+
+    image.onerror = () => {
+        image.remove();
+        avatar.textContent = initials;
+    };
+
+    avatar.replaceChildren(image);
+}
+
+async function renderProfileAvatar(staff) {
+    const avatar = document.getElementById('woAvatar');
+
+    if (!avatar || !staff) return;
+
+    const initials = getProfileInitials(staff.full_name);
+    const userId = staff.user_id;
+    const avatarPath = staff.avatar_path;
+
+    if (!userId || !avatarPath) {
+        styleProfileAvatar(avatar, null, initials);
+        return;
+    }
+
+    const cachedUrl = getCachedProfileImageUrl(
+        userId,
+        avatarPath
+    );
+
+    if (cachedUrl) {
+        styleProfileAvatar(avatar, cachedUrl, initials);
+        return;
+    }
+
+    styleProfileAvatar(avatar, null, initials);
+
+    try {
+        const { data, error } = await supabase.storage
+            .from(PROFILE_BUCKET)
+            .createSignedUrl(
+                avatarPath,
+                PROFILE_SIGNED_URL_TTL
+            );
+
+        if (error) throw error;
+
+        if (!data?.signedUrl) return;
+
+        cacheProfileImageUrl(
+            userId,
+            avatarPath,
+            data.signedUrl
+        );
+
+        styleProfileAvatar(
+            avatar,
+            data.signedUrl,
+            initials
+        );
+    } catch (error) {
+        console.error(
+            'Failed to load Warehouse Officer profile image:',
+            error
+        );
+
+        styleProfileAvatar(avatar, null, initials);
+    }
+}
+
+// ============================================================
 // AUTH AUDIT
 // ============================================================
 
-async function writeAuthAudit(action, targetUserId, oldData = {}, newData = {}) {
+async function writeAuthAudit(
+    action,
+    targetUserId,
+    oldData = {},
+    newData = {}
+) {
     if (!targetUserId) {
         console.warn('WO auth audit skipped: missing user ID.');
         return;
@@ -88,23 +261,15 @@ const route = () => {
 // ============================================================
 
 async function requireWarehouseOfficer() {
-    console.log('[WO DIAGNOSTIC] Checking authenticated user...');
-
     const {
         data: { user },
         error
     } = await supabase.auth.getUser();
 
     if (error || !user) {
-        console.error('[WO DIAGNOSTIC] AUTH USER CHECK FAILED:', {
-            error,
-            hasUser: !!user
-        });
-
+        console.error('WO authentication failed:', error);
         return null;
     }
-
-    console.log('[WO DIAGNOSTIC] Authenticated user found.');
 
     const { data: staff, error: staffError } = await supabase
         .from('staff_accounts')
@@ -113,11 +278,7 @@ async function requireWarehouseOfficer() {
         .maybeSingle();
 
     if (staffError || !staff) {
-        console.error('[WO DIAGNOSTIC] STAFF ACCOUNT CHECK FAILED:', {
-            staffError,
-            hasStaff: !!staff
-        });
-
+        console.error('WO staff account validation failed:', staffError);
         return null;
     }
 
@@ -125,19 +286,15 @@ async function requireWarehouseOfficer() {
         Number(staff.role_id) !== WAREHOUSE_OFFICER_ROLE_ID ||
         Number(staff.status_id) !== ACTIVE_STATUS_ID
     ) {
-        console.error('[WO DIAGNOSTIC] STAFF VALIDATION FAILED:', {
-            role_id: staff.role_id,
-            expected_role_id: WAREHOUSE_OFFICER_ROLE_ID,
-            status_id: staff.status_id,
-            expected_status_id: ACTIVE_STATUS_ID
-        });
-
+        console.error('WO role or status validation failed.');
         return null;
     }
 
-    console.log('[WO DIAGNOSTIC] Warehouse Officer validation passed.');
-
-    return staff;
+    return {
+        ...staff,
+        user_id: user.id,
+        avatar_path: user.user_metadata?.avatar_path || null
+    };
 }
 
 // ============================================================
@@ -160,15 +317,9 @@ async function loadPermissions() {
                 }
             );
 
-            console.log('WO PERMISSION CHECK:', {
-                permissionKey,
-                data,
-                error
-            });
-
             if (error) {
                 console.error(
-                    `Permission check failed: ${permissionKey}`,
+                    `WO permission check failed: ${permissionKey}`,
                     error
                 );
 
@@ -280,8 +431,8 @@ async function show() {
         root.replaceChildren();
 
         await view.render(root, ctx);
-    } catch (err) {
-        console.error('Failed to load Warehouse Officer page:', err);
+    } catch (error) {
+        console.error('Failed to load Warehouse Officer page:', error);
 
         root.replaceChildren(
             h(
@@ -294,17 +445,14 @@ async function show() {
 }
 
 // ============================================================
-// NOTIFICATIONS
+// NOTIFICATIONS AND ONLINE STATUS
 // ============================================================
 
 async function setupNotifications() {
-    console.log('[WO DIAGNOSTIC] Setting up notifications...');
-
     cleanupNotifications();
 
     try {
         await initNotifications(supabase);
-        console.log('[WO DIAGNOSTIC] Notifications initialized.');
     } catch (error) {
         console.error(
             'Failed to initialize Warehouse Officer notifications:',
@@ -318,12 +466,7 @@ async function setupNotifications() {
 // ============================================================
 
 async function boot() {
-    if (checking) {
-        console.warn('[WO DIAGNOSTIC] Boot skipped: already checking.');
-        return;
-    }
-
-    console.log('[WO DIAGNOSTIC] BOOT STARTED.');
+    if (checking) return;
 
     checking = true;
     authorized = false;
@@ -331,41 +474,25 @@ async function boot() {
     html.classList.remove('wo-authorized');
 
     cleanupNotifications();
+    cleanupOnlineIndicator();
+
     permissionState.clear();
 
     try {
         const staff = await requireWarehouseOfficer();
 
         if (!staff) {
-            console.error(
-                '[WO DIAGNOSTIC] FORCED LOGOUT: Warehouse Officer validation returned null.'
-            );
-
-            const { error: signOutError } = await supabase.auth.signOut();
-
-            console.error('[WO DIAGNOSTIC] Forced signOut result:', {
-                signOutError
-            });
-
+            await supabase.auth.signOut();
             location.replace('../../login.html');
             return;
         }
 
         ctx.staff = staff;
 
+        // Load the saved profile image without modifying its storage.
+        await renderProfileAvatar(staff);
+
         await loadPermissions();
-
-        const avatar = document.getElementById('woAvatar');
-
-        if (avatar) {
-            avatar.textContent = (staff.full_name || 'WO')
-                .split(/\s+/)
-                .filter(Boolean)
-                .map((part) => part[0])
-                .slice(0, 2)
-                .join('')
-                .toUpperCase();
-        }
 
         applyNavigationPermissions();
 
@@ -373,7 +500,10 @@ async function boot() {
 
         html.classList.add('wo-authorized');
 
+        await initializeOnlineIndicator();
+
         await setupNotifications();
+
         await show();
     } catch (error) {
         console.error(
@@ -386,10 +516,12 @@ async function boot() {
 
         html.classList.remove('wo-authorized');
 
+        cleanupNotifications();
+        cleanupOnlineIndicator();
+
         toast('Unable to initialize your account. Please refresh.');
     } finally {
         checking = false;
-        console.log('[WO DIAGNOSTIC] BOOT FINISHED.');
     }
 }
 
@@ -445,29 +577,19 @@ function setupChrome() {
 
     window.addEventListener('pageshow', (event) => {
         if (event.persisted) {
-            console.warn(
-                '[WO DIAGNOSTIC] Persisted pageshow event triggered boot.'
-            );
-
             boot();
         }
     });
 
     if (logoutButton) {
         logoutButton.addEventListener('click', async () => {
-            console.error(
-                '[WO DIAGNOSTIC] MANUAL LOGOUT BUTTON CLICK HANDLER TRIGGERED.'
-            );
-
             if (logoutButton.disabled) return;
 
             logoutButton.disabled = true;
             logoutButton.textContent = 'Logging out...';
 
-            cleanupNotifications();
-
             try {
-                // Record logout while the session is still authenticated.
+                // Audit before ending the authenticated session.
                 await writeAuthAudit(
                     'logout',
                     ctx.staff?.user_id,
@@ -477,23 +599,35 @@ function setupChrome() {
                     }
                 );
 
+                if (activeViewModule?.cleanup) {
+                    activeViewModule.cleanup();
+                }
+
+                cleanupNotifications();
+                cleanupOnlineIndicator();
+
                 const { error } = await supabase.auth.signOut();
 
                 if (error) throw error;
 
                 authorized = false;
+                checking = false;
+                activeViewModule = null;
                 permissionState.clear();
 
                 html.classList.remove('wo-authorized');
 
+                // Do not delete avatar_path, profile metadata,
+                // cached profile data, or the Storage image.
                 location.replace('../../login.html');
-            } catch (err) {
-                console.error('Logout failed:', err);
+            } catch (error) {
+                console.error('Logout failed:', error);
 
                 logoutButton.disabled = false;
                 logoutButton.textContent = 'Log out';
 
                 if (authorized) {
+                    await initializeOnlineIndicator();
                     await setupNotifications();
                 }
 

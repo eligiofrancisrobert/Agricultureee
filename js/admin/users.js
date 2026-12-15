@@ -1,6 +1,6 @@
 
 import {
-    h, table, badge, person, select, fmtDate, toast, pageHead, ROLE
+    h, table, badge, select, fmtDate, toast, pageHead, ROLE
 } from './ui.js';
 
 import {
@@ -22,6 +22,94 @@ const HEADINGS = {
     suspended: ['Suspended users', 'Accounts blocked from signing in.'],
     rejected: ['Rejected accounts', 'Applications that were declined.'],
     deleted: ['Deleted users', 'Soft-deleted accounts that can still be restored.']
+};
+
+// --- User avatar and initials ------------------------------------------------
+
+const getInitials = (user) => {
+    const name = String(user.name || '').trim();
+
+    if (name) {
+        return name
+            .split(/\s+/)
+            .slice(0, 2)
+            .map(part => part.charAt(0).toUpperCase())
+            .join('');
+    }
+
+    return String(user.email || 'U')
+        .trim()
+        .charAt(0)
+        .toUpperCase();
+};
+
+const renderUser = (user) => {
+    const wrapper = h('div', { class: 'person' });
+
+    const avatar = h('div', {
+        class: 'user-profile-avatar',
+        style: [
+            'width:42px',
+            'height:42px',
+            'min-width:42px',
+            'border-radius:50%',
+            'overflow:hidden',
+            'display:flex',
+            'align-items:center',
+            'justify-content:center',
+            'background:var(--mint)',
+            'flex-shrink:0'
+        ].join(';')
+    });
+
+    const initials = h('span', {
+        style: [
+            'font-size:14px',
+            'font-weight:600',
+            'color:var(--primary-color)',
+            'line-height:1',
+            'text-transform:uppercase',
+            'user-select:none'
+        ].join(';')
+    }, getInitials(user));
+
+    const imageUrl = user.avatar_url || user.avatar_path || null;
+
+    // Show initials first. Replace with profile picture only when it loads.
+    avatar.append(initials);
+
+    if (imageUrl) {
+        const image = h('img', {
+            src: imageUrl,
+            alt: `${user.name || 'User'} profile picture`,
+            loading: 'lazy',
+            style: [
+                'width:100%',
+                'height:100%',
+                'object-fit:cover',
+                'object-position:center',
+                'border-radius:50%',
+                'display:block'
+            ].join(';')
+        });
+
+        image.addEventListener('load', () => {
+            initials.remove();
+        });
+
+        image.addEventListener('error', () => {
+            image.remove();
+        });
+
+        avatar.append(image);
+    }
+
+    wrapper.append(
+        avatar,
+        h('div', {}, h('b', {}, user.name || user.email || 'Unknown User'))
+    );
+
+    return wrapper;
 };
 
 // --- Confirm modal -----------------------------------------------------------
@@ -171,12 +259,14 @@ const rejectionReasonModal = (user) => new Promise((resolve) => {
     reasonInput.focus();
 });
 
+// --- Main users page ---------------------------------------------------------
+
 export async function render(root, ctx) {
     const status = HEADINGS[ctx.sub] !== undefined ? ctx.sub : '';
     const filter = { role: 'all' };
     const holder = h('div');
 
-    // --- Update account status ----------------------------------------------
+    // --- Change user status --------------------------------------------------
 
     const change = async (user, next, doneText) => {
         try {
@@ -184,7 +274,6 @@ export async function render(root, ctx) {
 
             if (next === 'rejected') {
                 reason = await rejectionReasonModal(user);
-
                 if (reason === null) return;
             }
 
@@ -206,7 +295,7 @@ export async function render(root, ctx) {
         }
     };
 
-    // --- Unlock login account -----------------------------------------------
+    // --- Unlock account ------------------------------------------------------
 
     const unlockAccount = async (user) => {
         const confirmed = await confirmModal({
@@ -222,9 +311,7 @@ export async function render(root, ctx) {
 
         try {
             await unlockLoginAccount(user.id);
-
             toast(`${user.name || user.email} has been unlocked.`);
-
             await draw();
             ctx.refreshBadge();
         } catch (err) {
@@ -233,7 +320,7 @@ export async function render(root, ctx) {
         }
     };
 
-    // --- Soft delete ---------------------------------------------------------
+    // --- Soft delete account -------------------------------------------------
 
     const softDelete = async (user) => {
         const confirmed = await confirmModal({
@@ -250,9 +337,7 @@ export async function render(root, ctx) {
 
         try {
             await softDeleteUser(user.id);
-
             toast(`${user.name || user.email} was moved to Deleted Users.`);
-
             await draw();
             ctx.refreshBadge();
         } catch (err) {
@@ -277,9 +362,7 @@ export async function render(root, ctx) {
 
         try {
             await restoreUser(user.id);
-
             toast(`${user.name || user.email} was restored as a suspended account.`);
-
             await draw();
             ctx.refreshBadge();
         } catch (err) {
@@ -288,7 +371,7 @@ export async function render(root, ctx) {
         }
     };
 
-    // --- Account actions -----------------------------------------------------
+    // --- User actions --------------------------------------------------------
 
     const actionsFor = (user) => {
         if (status === 'deleted') {
@@ -401,7 +484,7 @@ export async function render(root, ctx) {
 
             holder.replaceChildren(
                 table([
-                    { label: 'User', cell: person },
+                    { label: 'User', cell: renderUser },
                     { label: 'Email', cell: (user) => user.email },
                     {
                         label: 'Role',
@@ -488,13 +571,10 @@ export async function render(root, ctx) {
 
     root.append(
         pageHead(...HEADINGS[status]),
-
         h(
             'section',
             { class: 'card' },
-
             h('div', { class: 'toolbar' }, ...toolbar),
-
             holder
         )
     );

@@ -1,6 +1,4 @@
-import { initializeOnlineIndicator } from "../shared/online-status.js";
 
-await initializeOnlineIndicator();
 import { supabase } from "../connection.js";
 
 /* ============================================================
@@ -12,9 +10,13 @@ const THEME_KEY = "theme";
 const LOGIN_URL = "../../login.html";
 const BUYER_ROLE = "buyer";
 
+const PROFILE_BUCKET = "change-profile";
+const PROFILE_SIGNED_URL_EXPIRY = 3600;
+
 let currentPermissions = new Map();
 let permissionsLoaded = false;
 let sessionGuardReady = false;
+let onlineIndicatorInitialized = false;
 
 /* ============ THEME ============ */
 
@@ -199,7 +201,6 @@ async function loadBuyerPermissions(userId) {
 
     currentPermissions = new Map(roleDefaults);
 
-    // Individual permissions override role defaults.
     for (const [key, allowed] of individualOverrides) {
         currentPermissions.set(key, allowed);
     }
@@ -273,9 +274,218 @@ export function applyPermissionVisibility(container = document) {
     });
 }
 
-/* ============ HEADER ============ */
+/* ============ HEADER IDENTITY ============ */
 
-function setupHeader(user) {
+function getBuyerDisplayName(user) {
+    const metadata = user.user_metadata || {};
+
+    const fullName =
+        metadata.full_name ||
+        metadata.fullName ||
+        metadata.name ||
+        user.email?.split("@")[0] ||
+        "Buyer";
+
+    return String(fullName).trim() || "Buyer";
+}
+
+function getBuyerInitial(fullName) {
+    return String(fullName || "Buyer")
+        .trim()
+        .charAt(0)
+        .toLocaleUpperCase("en") || "B";
+}
+
+/* Force the header avatar to remain a circle on every Buyer page. */
+function styleBuyerHeaderAvatar(avatar) {
+    if (!avatar) return;
+
+    const styles = {
+        position: "relative",
+        display: "inline-flex",
+        boxSizing: "border-box",
+        width: "40px",
+        minWidth: "40px",
+        maxWidth: "40px",
+        height: "40px",
+        minHeight: "40px",
+        maxHeight: "40px",
+        flex: "0 0 40px",
+        aspectRatio: "1 / 1",
+        alignItems: "center",
+        justifyContent: "center",
+        overflow: "hidden",
+        padding: "0",
+        margin: "0",
+        borderRadius: "50%",
+        clipPath: "circle(50%)",
+        lineHeight: "1"
+    };
+
+    Object.entries(styles).forEach(([property, value]) => {
+        avatar.style.setProperty(
+            property.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`),
+            value,
+            "important"
+        );
+    });
+}
+
+function hideBuyerHeaderName() {
+    const userName = document.getElementById("userName");
+
+    if (userName) {
+        userName.style.setProperty("display", "none", "important");
+    }
+
+    const profile = document.querySelector("a.profile");
+
+    if (profile) {
+        const textContainer = userName?.parentElement;
+
+        if (textContainer && textContainer !== profile) {
+            textContainer.style.setProperty(
+                "display",
+                "none",
+                "important"
+            );
+        }
+    }
+}
+
+function setHeaderInitial(avatar, initial, fullName) {
+    if (!avatar) return;
+
+    styleBuyerHeaderAvatar(avatar);
+
+    avatar.replaceChildren(
+        document.createTextNode(initial)
+    );
+
+    avatar.setAttribute("aria-label", `${fullName}'s profile`);
+    avatar.setAttribute("title", fullName);
+}
+
+/* ============ PROFILE PICTURE ============ */
+
+async function getBuyerProfileImageUrl(user) {
+    const avatarPath = user?.user_metadata?.avatar_path;
+
+    if (!avatarPath || typeof avatarPath !== "string") {
+        return null;
+    }
+
+    const cacheKey = `buyer_avatar_${user.id}_${avatarPath}`;
+
+    // Reuse the signed URL when navigating between Buyer pages.
+    try {
+        const cached = sessionStorage.getItem(cacheKey);
+
+        if (cached) {
+            const parsed = JSON.parse(cached);
+
+            if (
+                parsed.url &&
+                parsed.expiresAt &&
+                Date.now() < parsed.expiresAt
+            ) {
+                return parsed.url;
+            }
+
+            sessionStorage.removeItem(cacheKey);
+        }
+    } catch {
+        // Continue with a fresh signed URL.
+    }
+
+    try {
+        const { data, error } = await supabase.storage
+            .from(PROFILE_BUCKET)
+            .createSignedUrl(
+                avatarPath,
+                PROFILE_SIGNED_URL_EXPIRY
+            );
+
+        if (error) {
+            console.error("Buyer profile image URL failed:", error);
+            return null;
+        }
+
+        const imageUrl = data?.signedUrl || null;
+
+        if (imageUrl) {
+            try {
+                sessionStorage.setItem(
+                    cacheKey,
+                    JSON.stringify({
+                        url: imageUrl,
+                        expiresAt: Date.now() + (55 * 60 * 1000)
+                    })
+                );
+            } catch {
+                // Ignore storage errors.
+            }
+        }
+
+        return imageUrl;
+
+    } catch (error) {
+        console.error("Buyer profile image exception:", error);
+        return null;
+    }
+}
+
+function displayHeaderProfileImage(avatar, imageUrl, initial, fullName) {
+    if (!avatar) return;
+
+    styleBuyerHeaderAvatar(avatar);
+
+    if (!imageUrl) {
+        setHeaderInitial(avatar, initial, fullName);
+        return;
+    }
+
+    const img = document.createElement("img");
+
+    img.src = imageUrl;
+    img.alt = `${fullName} profile picture`;
+    img.draggable = false;
+
+    const imageStyles = {
+        position: "absolute",
+        inset: "0",
+        display: "block",
+        width: "100%",
+        minWidth: "100%",
+        maxWidth: "100%",
+        height: "100%",
+        minHeight: "100%",
+        maxHeight: "100%",
+        objectFit: "cover",
+        objectPosition: "center",
+        borderRadius: "50%",
+        margin: "0",
+        padding: "0"
+    };
+
+    Object.entries(imageStyles).forEach(([property, value]) => {
+        img.style.setProperty(
+            property.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`),
+            value,
+            "important"
+        );
+    });
+
+    img.onerror = () => {
+        setHeaderInitial(avatar, initial, fullName);
+    };
+
+    avatar.replaceChildren(img);
+    avatar.setAttribute("aria-label", `${fullName} profile picture`);
+    avatar.title = fullName;
+}
+
+async function setupHeader(user) {
     const todayLabel = document.getElementById("todayLabel");
 
     if (todayLabel) {
@@ -289,22 +499,64 @@ function setupHeader(user) {
         );
     }
 
-    const fullName =
-        user.user_metadata?.full_name ||
-        user.user_metadata?.fullName ||
-        user.email?.split("@")[0] ||
-        "Buyer";
-
-    const userName = document.getElementById("userName");
+    const fullName = getBuyerDisplayName(user);
+    const initial = getBuyerInitial(fullName);
     const userInitial = document.getElementById("userInitial");
 
-    if (userName) {
-        userName.textContent = fullName;
+    hideBuyerHeaderName();
+
+    if (!userInitial) {
+        console.warn("Buyer header avatar element not found.");
+        return;
     }
 
-    if (userInitial) {
-        userInitial.textContent =
-            fullName.trim().charAt(0).toUpperCase();
+    // Reserve the circular avatar space immediately.
+    styleBuyerHeaderAvatar(userInitial);
+
+    // Do not show a temporary initial while loading the image.
+    userInitial.replaceChildren();
+    userInitial.setAttribute("aria-label", `${fullName}'s profile`);
+    userInitial.setAttribute("title", fullName);
+
+    const imageUrl = await getBuyerProfileImageUrl(user);
+
+    displayHeaderProfileImage(
+        userInitial,
+        imageUrl,
+        initial,
+        fullName
+    );
+
+    console.log("Buyer header initialized:", {
+        avatarElementFound: true,
+        profileImageFound: Boolean(imageUrl)
+    });
+}
+
+/* ============ ONLINE INDICATOR ============ */
+
+async function setupOnlineIndicator() {
+    if (onlineIndicatorInitialized) return;
+
+    try {
+        const module = await import("../shared/online-status.js");
+
+        if (typeof module.initializeOnlineIndicator !== "function") {
+            console.warn(
+                "initializeOnlineIndicator() was not found."
+            );
+            return;
+        }
+
+        await module.initializeOnlineIndicator();
+
+        onlineIndicatorInitialized = true;
+
+    } catch (error) {
+        console.error(
+            "Buyer online indicator unavailable:",
+            error
+        );
     }
 }
 
@@ -328,7 +580,6 @@ function setupLogout(user) {
         button.textContent = "Logging out...";
 
         try {
-            // Record logout before ending the authenticated session.
             await writeAuthAudit("logout", user.id, {
                 email: user.email || null
             });
@@ -414,6 +665,12 @@ function showAccessDenied(
 /* ============ PAGE INIT ============ */
 
 export async function initBuyerPage() {
+
+    hideBuyerHeaderName();
+
+    styleBuyerHeaderAvatar(
+        document.getElementById("userInitial")
+    );
     initializeTheme();
     setupSessionGuard();
 
@@ -468,12 +725,19 @@ export async function initBuyerPage() {
             return null;
         }
 
-        // Permissions must load before page scripts continue.
+        // Start loading the avatar immediately.
+        const headerReady = setupHeader(user);
+
+        // Load permissions while the avatar is loading.
         await loadBuyerPermissions(user.id);
 
-        setupHeader(user);
+        await headerReady;
+
         setupLogout(user);
         applyPermissionVisibility();
+
+        // Optional module: never block Buyer page initialization.
+        setupOnlineIndicator();
 
         return {
             user,
@@ -494,6 +758,4 @@ export async function initBuyerPage() {
 
 /* ============ AUTOMATIC INITIALIZATION ============ */
 
-// Export the same initialization promise to Buyer page scripts.
-// Do not call initBuyerPage() again inside individual page scripts.
 export const buyerReady = initBuyerPage();

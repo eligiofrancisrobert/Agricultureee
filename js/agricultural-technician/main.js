@@ -1,6 +1,11 @@
+
 import { supabase } from '../connection.js';
 import { h, toast } from '../admin/ui.js';
 import { initSidebarMenu } from './responsive.js';
+import {
+    initializeOnlineIndicator,
+    cleanupOnlineIndicator
+} from '../shared/online-status.js';
 import {
     loadPermissions,
     hasPermission,
@@ -9,6 +14,10 @@ import {
 
 const AGRICULTURAL_TECHNICIAN_ROLE_ID = 3;
 const ACTIVE_STATUS_ID = 1;
+
+const PROFILE_BUCKET = 'change-profile';
+const PROFILE_SIGNED_URL_TTL = 3600;
+const PROFILE_CACHE_TTL = 55 * 60 * 1000;
 
 const TITLES = {
     dashboard: 'Dashboard',
@@ -72,6 +81,271 @@ async function writeAuthAudit(action, userId, newData = {}) {
 }
 
 // ============================================================
+// PROFILE
+// ============================================================
+
+function getInitials(name) {
+    return (name || 'AT')
+        .split(/\s+/)
+        .filter(Boolean)
+        .map(part => part[0])
+        .slice(0, 2)
+        .join('')
+        .toUpperCase();
+}
+
+function styleProfileAvatar(avatar) {
+    if (!avatar) return;
+
+    const styles = {
+        position: 'relative',
+        display: 'inline-flex',
+        boxSizing: 'border-box',
+        width: '40px',
+        minWidth: '40px',
+        maxWidth: '40px',
+        height: '40px',
+        minHeight: '40px',
+        maxHeight: '40px',
+        flex: '0 0 40px',
+        aspectRatio: '1 / 1',
+        alignItems: 'center',
+        justifyContent: 'center',
+        overflow: 'hidden',
+        padding: '0',
+        margin: '0',
+        borderRadius: '50%',
+        clipPath: 'circle(50%)',
+        lineHeight: '1'
+    };
+
+    Object.entries(styles).forEach(([property, value]) => {
+        avatar.style.setProperty(
+            property.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`),
+            value,
+            'important'
+        );
+    });
+}
+
+function setProfileAvatarInitial(avatar, initials, staffName) {
+    if (!avatar) return;
+
+    styleProfileAvatar(avatar);
+
+    avatar.replaceChildren(
+        document.createTextNode(initials)
+    );
+
+    avatar.setAttribute('aria-label', 'Open Settings');
+    avatar.setAttribute('title', staffName || 'Settings');
+}
+
+function getProfileCacheKey(userId, avatarPath) {
+    return `at_avatar_${userId}_${avatarPath}`;
+}
+
+function saveProfileImageCache(userId, avatarPath, signedUrl) {
+    if (!userId || !avatarPath || !signedUrl) return;
+
+    try {
+        sessionStorage.setItem(
+            getProfileCacheKey(userId, avatarPath),
+            JSON.stringify({
+                url: signedUrl,
+                expiresAt: Date.now() + PROFILE_CACHE_TTL
+            })
+        );
+    } catch (error) {
+        console.warn('Unable to save profile image cache:', error);
+    }
+}
+
+function clearProfileImageCache(userId, avatarPath) {
+    if (!userId || !avatarPath) return;
+
+    try {
+        sessionStorage.removeItem(
+            getProfileCacheKey(userId, avatarPath)
+        );
+    } catch (error) {
+        console.warn('Unable to clear profile image cache:', error);
+    }
+}
+
+async function getCachedProfileImageUrl(userId, avatarPath) {
+    if (!userId || !avatarPath) return null;
+
+    const cacheKey = getProfileCacheKey(userId, avatarPath);
+
+    try {
+        const cached = sessionStorage.getItem(cacheKey);
+
+        if (cached) {
+            const parsed = JSON.parse(cached);
+
+            if (
+                parsed.url &&
+                parsed.expiresAt &&
+                Date.now() < parsed.expiresAt
+            ) {
+                return parsed.url;
+            }
+
+            sessionStorage.removeItem(cacheKey);
+        }
+    } catch {
+        // Continue with a fresh signed URL.
+    }
+
+    try {
+        const { data, error } = await supabase.storage
+            .from(PROFILE_BUCKET)
+            .createSignedUrl(
+                avatarPath,
+                PROFILE_SIGNED_URL_TTL
+            );
+
+        if (error) {
+            console.error('Failed to create profile image URL:', error);
+            return null;
+        }
+
+        const signedUrl = data?.signedUrl || null;
+
+        if (signedUrl) {
+            saveProfileImageCache(
+                userId,
+                avatarPath,
+                signedUrl
+            );
+        }
+
+        return signedUrl;
+
+    } catch (error) {
+        console.error('Profile image URL request failed:', error);
+        return null;
+    }
+}
+
+async function renderProfileAvatar(staff) {
+    const avatar = document.getElementById('atAvatar');
+
+    if (!avatar) return;
+
+    const staffName = staff?.full_name || 'Agricultural Technician';
+    const initials = getInitials(staffName);
+    const avatarPath = staff?.avatar_path;
+
+    styleProfileAvatar(avatar);
+
+    if (!avatarPath) {
+        setProfileAvatarInitial(avatar, initials, staffName);
+        return;
+    }
+
+    const signedUrl = await getCachedProfileImageUrl(
+        staff.user_id,
+        avatarPath
+    );
+
+    // Prevent an older request from replacing a newer picture.
+    if (ctx.staff?.avatar_path !== avatarPath) return;
+
+    if (!signedUrl) {
+        setProfileAvatarInitial(avatar, initials, staffName);
+        return;
+    }
+
+    const image = document.createElement('img');
+
+    image.src = signedUrl;
+    image.alt = 'Profile picture';
+    image.loading = 'eager';
+    image.decoding = 'async';
+    image.draggable = false;
+
+    Object.entries({
+        position: 'absolute',
+        inset: '0',
+        display: 'block',
+        width: '100%',
+        minWidth: '100%',
+        maxWidth: '100%',
+        height: '100%',
+        minHeight: '100%',
+        maxHeight: '100%',
+        objectFit: 'cover',
+        objectPosition: 'center 20%',
+        borderRadius: '50%',
+        margin: '0',
+        padding: '0'
+    }).forEach(([property, value]) => {
+        image.style.setProperty(
+            property.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`),
+            value,
+            'important'
+        );
+    });
+
+    image.addEventListener('error', () => {
+        clearProfileImageCache(staff.user_id, avatarPath);
+        setProfileAvatarInitial(avatar, initials, staffName);
+    }, { once: true });
+
+    avatar.replaceChildren(image);
+}
+
+// ============================================================
+// GLOBAL PROFILE REFRESH
+// Called by Settings after a successful picture upload.
+// ============================================================
+
+async function refreshAgriculturalTechnicianAvatar(newAvatarPath = null) {
+    if (!ctx.staff?.user_id) return;
+
+    const {
+        data: { user },
+        error
+    } = await supabase.auth.getUser();
+
+    if (error) {
+        console.error('Unable to refresh profile metadata:', error);
+        return;
+    }
+
+    if (!user || user.id !== ctx.staff.user_id) return;
+
+    const previousPath = ctx.staff.avatar_path;
+
+    const latestPath =
+        newAvatarPath ||
+        user.user_metadata?.avatar_path ||
+        null;
+
+    ctx.staff = {
+        ...ctx.staff,
+        avatar_path: latestPath
+    };
+
+    // Remove the previous cached URL.
+    if (previousPath && previousPath !== latestPath) {
+        clearProfileImageCache(
+            ctx.staff.user_id,
+            previousPath
+        );
+    }
+
+    // Render the latest image immediately.
+    await renderProfileAvatar(ctx.staff);
+}
+
+// Allow the Settings module to refresh the top-right avatar.
+window.refreshAgriculturalTechnicianAvatar =
+    refreshAgriculturalTechnicianAvatar;
+
+// ============================================================
 // ROUTING
 // ============================================================
 
@@ -94,7 +368,7 @@ function getFirstAllowedRoute() {
 // ============================================================
 
 function updateSidebarPermissions() {
-    document.querySelectorAll('.nav a[data-view]').forEach((anchor) => {
+    document.querySelectorAll('.nav a[data-view]').forEach(anchor => {
         const key = anchor.dataset.view;
         const allowed = canAccessRoute(key);
 
@@ -147,7 +421,8 @@ async function requireAgriculturalTechnician() {
 
     return {
         ...staff,
-        user_id: user.id
+        user_id: user.id,
+        avatar_path: user.user_metadata?.avatar_path || null
     };
 }
 
@@ -207,7 +482,7 @@ async function show() {
 
     if (requestId !== viewRequest) return;
 
-    document.querySelectorAll('.nav a[data-view]').forEach((anchor) => {
+    document.querySelectorAll('.nav a[data-view]').forEach(anchor => {
         const active = anchor.dataset.view === key;
 
         anchor.classList.toggle('active', active);
@@ -276,6 +551,7 @@ async function boot() {
         const staff = await requireAgriculturalTechnician();
 
         if (!staff) {
+            cleanupOnlineIndicator();
             clearPermissions();
             await supabase.auth.signOut().catch(() => {});
             location.replace('../../login.html');
@@ -284,19 +560,10 @@ async function boot() {
 
         ctx.staff = staff;
 
-        const avatar = document.getElementById('atAvatar');
-
-        if (avatar) {
-            avatar.textContent = (staff.full_name || 'AT')
-                .split(/\s+/)
-                .filter(Boolean)
-                .map((part) => part[0])
-                .slice(0, 2)
-                .join('')
-                .toUpperCase();
-        }
+        const avatarReady = renderProfileAvatar(staff);
 
         await loadPermissions(true);
+        await avatarReady;
 
         console.log(
             'Dashboard permission:',
@@ -307,6 +574,8 @@ async function boot() {
 
         authorized = true;
         html.classList.add('at-authorized');
+
+        await initializeOnlineIndicator();
 
         const firstAllowed = getFirstAllowedRoute();
 
@@ -397,7 +666,7 @@ function setupChrome() {
 
     window.addEventListener('hashchange', show);
 
-    window.addEventListener('pageshow', (event) => {
+    window.addEventListener('pageshow', event => {
         if (event.persisted) {
             boot();
         }
@@ -413,7 +682,6 @@ function setupChrome() {
             try {
                 await cleanupCurrentView();
 
-                // Log the logout before ending the authenticated session.
                 await writeAuthAudit(
                     'logout',
                     ctx.staff?.user_id,
@@ -421,6 +689,8 @@ function setupChrome() {
                         role: 'agricultural_technician'
                     }
                 );
+
+                cleanupOnlineIndicator();
 
                 const { error } = await supabase.auth.signOut();
 

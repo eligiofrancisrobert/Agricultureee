@@ -4,6 +4,14 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
+  <style>
+    html:not(.admin-authorized) body {
+      display: none !important;
+    }
+  </style>
   <title>Profile | Tanikala</title>
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -77,14 +85,6 @@
           </svg>
           Order History
         </a>
-
-        <a href="buyer-profile.html" class="nav-link active" aria-current="page">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="12" cy="8" r="4" />
-            <path d="M4 21c0-4 4-6 8-6s8 2 8 6" />
-          </svg>
-          Profile
-        </a>
       </nav>
 
       <div class="sidebar-bottom">
@@ -128,13 +128,14 @@
             </button>
           </div>
 
-          <div class="profile">
+          <a href="buyer-profile.html" class="profile" aria-label="Open my profile" title="My Profile"
+            aria-current="page">
             <div class="avatar" id="userInitial">B</div>
             <div>
               <p id="userName">Buyer</p>
               <span>Buyer</span>
             </div>
-          </div>
+          </a>
         </div>
       </header>
 

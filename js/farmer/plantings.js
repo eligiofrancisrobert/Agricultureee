@@ -1,8 +1,16 @@
+
 import { supabase } from "../connection.js";
 
 // ---------- THEME ----------
 
 const THEME_KEY = "theme";
+
+// ---------- FARMER AVATAR ----------
+
+const PROFILE_BUCKET = "change-profile";
+const PROFILE_SIGNED_URL_TTL = 3600;
+const PROFILE_CACHE_TTL = 55 * 60 * 1000;
+const PROFILE_CACHE_PREFIX = "farmer-profile-avatar:";
 
 function readSavedTheme() {
     try {
@@ -212,6 +220,169 @@ function getFarmerDisplayName(user, profile) {
     );
 }
 
+// ---------- FARMER AVATAR FUNCTIONS ----------
+
+function getFarmerInitial(name) {
+    return (
+        String(name || "Farmer")
+            .trim()
+            .charAt(0)
+            .toUpperCase() || "F"
+    );
+}
+
+function renderFarmerAvatar(imageUrl, name) {
+    if (!farmerAvatar) return;
+
+    const initial = getFarmerInitial(name);
+
+    farmerAvatar.replaceChildren();
+
+    if (!imageUrl) {
+        farmerAvatar.textContent = initial;
+        farmerAvatar.removeAttribute("data-avatar-loaded");
+        return;
+    }
+
+    const image = document.createElement("img");
+
+    image.src = imageUrl;
+    image.alt = "";
+    image.className = "farmer-avatar-image";
+    image.decoding = "async";
+    image.draggable = false;
+
+    Object.assign(image.style, {
+        width: "100%",
+        height: "100%",
+        display: "block",
+        objectFit: "cover",
+        borderRadius: "inherit"
+    });
+
+    image.addEventListener("error", () => {
+        image.remove();
+        farmerAvatar.textContent = initial;
+        farmerAvatar.removeAttribute("data-avatar-loaded");
+    }, { once: true });
+
+    farmerAvatar.append(image);
+    farmerAvatar.setAttribute("data-avatar-loaded", "true");
+}
+
+async function getFarmerAvatarUrl(path, userId) {
+    if (!path) return null;
+
+    const cacheKey = `${PROFILE_CACHE_PREFIX}${userId || "current"}`;
+
+    try {
+        const cached = sessionStorage.getItem(cacheKey);
+
+        if (cached) {
+            const parsed = JSON.parse(cached);
+
+            if (
+                parsed.path === path &&
+                parsed.url &&
+                parsed.expiresAt > Date.now()
+            ) {
+                return parsed.url;
+            }
+        }
+    } catch {
+        // Ignore unavailable or malformed cache.
+    }
+
+    const { data, error } = await supabase.storage
+        .from(PROFILE_BUCKET)
+        .createSignedUrl(path, PROFILE_SIGNED_URL_TTL);
+
+    if (error || !data?.signedUrl) {
+        console.error("Farmer avatar URL error:", error);
+        return null;
+    }
+
+    try {
+        sessionStorage.setItem(
+            cacheKey,
+            JSON.stringify({
+                path,
+                url: data.signedUrl,
+                expiresAt: Date.now() + PROFILE_CACHE_TTL
+            })
+        );
+    } catch {
+        // Ignore blocked storage.
+    }
+
+    return data.signedUrl;
+}
+
+async function initializeFarmerAvatar(user, profile = null) {
+    if (!farmerAvatar || !user) return;
+
+    const name = getFarmerDisplayName(user, profile);
+
+    renderFarmerAvatar(null, name);
+
+    const avatarPath = user.user_metadata?.avatar_path;
+
+    if (!avatarPath) return;
+
+    const imageUrl = await getFarmerAvatarUrl(
+        avatarPath,
+        user.id
+    );
+
+    if (imageUrl) {
+        renderFarmerAvatar(imageUrl, name);
+    }
+}
+
+window.refreshFarmerAvatar = async (filePath = null) => {
+    try {
+        const {
+            data: { user },
+            error
+        } = await supabase.auth.getUser();
+
+        if (error || !user) return;
+
+        currentUser = user;
+
+        const cacheKey = `${PROFILE_CACHE_PREFIX}${user.id}`;
+
+        try {
+            sessionStorage.removeItem(cacheKey);
+        } catch {
+            // Ignore blocked storage.
+        }
+
+        const name =
+            farmerName?.textContent ||
+            getFarmerDisplayName(user, null);
+
+        if (filePath) {
+            const imageUrl = await getFarmerAvatarUrl(
+                filePath,
+                user.id
+            );
+
+            if (imageUrl) {
+                renderFarmerAvatar(imageUrl, name);
+            } else {
+                renderFarmerAvatar(null, name);
+            }
+
+            return;
+        }
+
+        await initializeFarmerAvatar(user);
+    } catch (error) {
+        console.error("Farmer avatar refresh error:", error);
+    }
+};
+
 // ---------- PERMISSIONS ----------
 
 const FARMER_NAVIGATION_PERMISSIONS = {
@@ -383,11 +554,11 @@ async function loadFarmerProfile(user) {
 
     const name = getFarmerDisplayName(user, profile);
 
-    if (farmerName) farmerName.textContent = name;
-
-    if (farmerAvatar) {
-        farmerAvatar.textContent = name.charAt(0).toUpperCase();
+    if (farmerName) {
+        farmerName.textContent = name;
     }
+
+    await initializeFarmerAvatar(user, profile);
 
     return profile;
 }
@@ -741,7 +912,6 @@ function createPlantingCard(planting, activity, farm) {
                     statusBadge.className =
                         `activity-status activity-status--${toStatusClass(newValue)}`;
 
-                    // Re-sort cards after activity status changes.
                     sortPlantings();
                     renderPlantingsPage();
                 }
@@ -796,12 +966,10 @@ function sortPlantings() {
             ? activityStatusOrderMap.get(statusB)
             : ACTIVITY_STATUS_ORDER.length;
 
-        // First: workflow status order
         if (orderA !== orderB) {
             return orderA - orderB;
         }
 
-        // Second: latest assignment date first
         const assignmentDateA = assignmentDatesMap.get(a.id);
         const assignmentDateB = assignmentDatesMap.get(b.id);
 
@@ -812,7 +980,6 @@ function sortPlantings() {
             return timestampB - timestampA;
         }
 
-        // Fallback: latest sowing date first
         return (
             getDateTimestamp(b.sowing_date) -
             getDateTimestamp(a.sowing_date)
@@ -909,15 +1076,12 @@ async function loadMyPlantings() {
 
     farmsMap = await loadFarms(farmIds);
 
-    // Get the latest assignment timestamp for every planting.
     assignmentDatesMap = await loadAssignmentDates(
         plantings.map(planting => planting.id)
     );
 
     allPlantings = plantings;
 
-    // Sort by activity status workflow,
-    // then latest assignment date within the same status.
     sortPlantings();
 
     currentPage = 1;
@@ -1139,7 +1303,6 @@ async function initializeFarmerPlantings() {
 
         if (!profile) return;
 
-        // Check all sidebar permissions, including the current page.
         const permissionMap = await applyNavigationPermissions();
 
         canViewPlantings =

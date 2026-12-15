@@ -1,8 +1,15 @@
+
 import { supabase } from "../connection.js";
 
-// ---------- THEME ----------
+// ---------- CONFIGURATION ----------
 
 const THEME_KEY = "theme";
+
+const PROFILE_BUCKET = "change-profile";
+const PROFILE_SIGNED_URL_TTL = 3600;
+const PROFILE_CACHE_TTL = 55 * 60 * 1000;
+
+// ---------- THEME ----------
 
 function readSavedTheme() {
     try {
@@ -63,6 +70,7 @@ const logoutLabel = document.getElementById("logoutLabel");
 const todayLabel = document.getElementById("todayLabel");
 
 let currentUser = null;
+let currentProfile = null;
 let activitiesRealtimeChannel = null;
 let activitiesReloadTimer = null;
 
@@ -116,6 +124,7 @@ async function hasPermission(permissionKey) {
         );
 
         permissionCache.set(permissionKey, false);
+
         return false;
     }
 }
@@ -132,11 +141,6 @@ async function loadFarmerPermissions() {
     return farmerPermissions;
 }
 
-/**
- * Checks all Farmer navigation permissions.
- * Disabled pages are hidden from the sidebar,
- * regardless of which Farmer page is currently open.
- */
 async function applyNavigationPermissions() {
     const entries = Object.entries(
         FARMER_NAVIGATION_PERMISSIONS
@@ -238,6 +242,201 @@ function createElement(tag, className = "", text = "") {
 
     return element;
 }
+
+function getFarmerDisplayName(user, profile) {
+    return (
+        user.user_metadata?.full_name ||
+        user.user_metadata?.fullName ||
+        profile?.full_name ||
+        profile?.fullName ||
+        user.email?.split("@")[0] ||
+        "Farmer"
+    );
+}
+
+function getFarmerInitials(name) {
+    return (name || "Farmer")
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 2)
+        .map(part => part[0].toUpperCase())
+        .join("");
+}
+
+// ---------- FARMER PROFILE PICTURE ----------
+
+function getProfileCacheKey(userId, path) {
+    return `farmer_avatar_${userId}_${path}`;
+}
+
+function getCachedProfileImage(userId, path) {
+    if (!userId || !path) return null;
+
+    try {
+        const cached = sessionStorage.getItem(
+            getProfileCacheKey(userId, path)
+        );
+
+        if (!cached) return null;
+
+        const parsed = JSON.parse(cached);
+
+        if (
+            !parsed?.url ||
+            !parsed?.expiresAt ||
+            Date.now() >= parsed.expiresAt
+        ) {
+            sessionStorage.removeItem(
+                getProfileCacheKey(userId, path)
+            );
+
+            return null;
+        }
+
+        return parsed.url;
+
+    } catch (error) {
+        console.warn("Farmer avatar cache read failed:", error);
+        return null;
+    }
+}
+
+function cacheProfileImage(userId, path, signedUrl) {
+    if (!userId || !path || !signedUrl) return;
+
+    try {
+        sessionStorage.setItem(
+            getProfileCacheKey(userId, path),
+            JSON.stringify({
+                url: signedUrl,
+                expiresAt: Date.now() + PROFILE_CACHE_TTL
+            })
+        );
+    } catch (error) {
+        console.warn("Farmer avatar cache failed:", error);
+    }
+}
+
+function clearProfileImageCache(userId, path) {
+    if (!userId || !path) return;
+
+    try {
+        sessionStorage.removeItem(
+            getProfileCacheKey(userId, path)
+        );
+    } catch (error) {
+        console.warn("Farmer avatar cache cleanup failed:", error);
+    }
+}
+
+async function getFarmerProfileSignedUrl(path, userId) {
+    if (!path || !userId) return null;
+
+    const cachedUrl = getCachedProfileImage(userId, path);
+
+    if (cachedUrl) return cachedUrl;
+
+    const { data, error } = await supabase.storage
+        .from(PROFILE_BUCKET)
+        .createSignedUrl(path, PROFILE_SIGNED_URL_TTL);
+
+    if (error) {
+        console.error("Farmer avatar signed URL failed:", error);
+        return null;
+    }
+
+    const signedUrl = data?.signedUrl || null;
+
+    if (signedUrl) {
+        cacheProfileImage(userId, path, signedUrl);
+    }
+
+    return signedUrl;
+}
+
+function renderFarmerAvatar(avatar, name, imageUrl) {
+    if (!avatar) return;
+
+    avatar.replaceChildren();
+
+    if (!imageUrl) {
+        avatar.textContent = getFarmerInitials(name);
+        return;
+    }
+
+    const image = document.createElement("img");
+
+    image.src = imageUrl;
+    image.alt = "Farmer profile picture";
+    image.loading = "eager";
+    image.decoding = "async";
+
+    Object.assign(image.style, {
+        width: "100%",
+        height: "100%",
+        objectFit: "cover",
+        objectPosition: "center 20%",
+        borderRadius: "inherit",
+        display: "block"
+    });
+
+    image.addEventListener("error", () => {
+        avatar.replaceChildren(
+            document.createTextNode(getFarmerInitials(name))
+        );
+    }, { once: true });
+
+    avatar.append(image);
+}
+
+async function refreshFarmerAvatar(path = null) {
+    if (!currentUser || !farmerAvatar) return;
+
+    try {
+        const {
+            data: { user },
+            error
+        } = await supabase.auth.getUser();
+
+        if (error) throw error;
+
+        if (!user || user.id !== currentUser.id) return;
+
+        currentUser = user;
+
+        const avatarPath =
+            path ||
+            user.user_metadata?.avatar_path ||
+            "";
+
+        const name = getFarmerDisplayName(
+            user,
+            currentProfile
+        );
+
+        if (!avatarPath) {
+            renderFarmerAvatar(farmerAvatar, name, null);
+            return;
+        }
+
+        const signedUrl = await getFarmerProfileSignedUrl(
+            avatarPath,
+            user.id
+        );
+
+        renderFarmerAvatar(
+            farmerAvatar,
+            name,
+            signedUrl
+        );
+
+    } catch (error) {
+        console.error("Farmer avatar refresh failed:", error);
+    }
+}
+
+// Allows Farmer Settings to refresh the top-right avatar after upload.
+window.refreshFarmerAvatar = refreshFarmerAvatar;
 
 // ---------- CUSTOM ALERT MODAL ----------
 
@@ -422,35 +621,22 @@ function showActivityAlert(message, options = {}) {
 
         function close(result) {
             overlay.remove();
+            document.removeEventListener("keydown", handleEscape);
             resolve(result);
         }
 
-        confirmButton.addEventListener("click", () => {
-            close(true);
-        });
-
-        cancelButton?.addEventListener("click", () => {
-            close(false);
-        });
+        confirmButton.addEventListener("click", () => close(true));
+        cancelButton?.addEventListener("click", () => close(false));
 
         overlay.addEventListener("click", event => {
-            if (event.target === overlay) {
-                close(false);
-            }
+            if (event.target === overlay) close(false);
         });
 
         function handleEscape(event) {
-            if (event.key === "Escape") {
-                document.removeEventListener("keydown", handleEscape);
-                close(false);
-            }
+            if (event.key === "Escape") close(false);
         }
 
         document.addEventListener("keydown", handleEscape);
-
-        overlay.addEventListener("click", () => {
-            confirmButton.focus();
-        });
 
         confirmButton.focus();
     });
@@ -488,17 +674,6 @@ function displayMessage(message, className = "empty-state") {
     );
 }
 
-function getFarmerDisplayName(user, profile) {
-    return (
-        user.user_metadata?.full_name ||
-        user.user_metadata?.fullName ||
-        profile?.full_name ||
-        profile?.fullName ||
-        user.email?.split("@")[0] ||
-        "Farmer"
-    );
-}
-
 function createDetail(label, value) {
     const wrapper = createElement("div", "detail");
 
@@ -515,7 +690,7 @@ function createDetail(label, value) {
 async function loadFarmerProfile(user) {
     const { data: profile, error } = await supabase
         .from("profiles")
-        .select("id, role, status")
+        .select("id, role, status, full_name")
         .eq("id", user.id)
         .maybeSingle();
 
@@ -536,13 +711,15 @@ async function loadFarmerProfile(user) {
         return null;
     }
 
+    currentProfile = profile;
+
     const name = getFarmerDisplayName(user, profile);
 
-    if (farmerName) farmerName.textContent = name;
-
-    if (farmerAvatar) {
-        farmerAvatar.textContent = name.charAt(0).toUpperCase();
+    if (farmerName) {
+        farmerName.textContent = name;
     }
+
+    await refreshFarmerAvatar();
 
     return profile;
 }
@@ -1245,10 +1422,8 @@ async function initializeFarmerActivities() {
 
         if (!profile) return;
 
-        // Check all sidebar permissions first.
         await applyNavigationPermissions();
 
-        // Check this page's own permissions.
         const permissions = await loadFarmerPermissions();
 
         if (!permissions.view) {
@@ -1269,7 +1444,7 @@ async function initializeFarmerActivities() {
         );
 
     } finally {
-        document.body.classList.remove("permissions-loading");
+        finishPermissionLoading();
     }
 }
 

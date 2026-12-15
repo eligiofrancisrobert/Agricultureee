@@ -60,6 +60,18 @@ let backupScheduleLoaded = false;
 
 let passwordChanging = false;
 
+// Admin profile picture
+const PROFILE_BUCKET = 'change-profile';
+const PROFILE_MAX_SIZE = 3 * 1024 * 1024;
+const PROFILE_CACHE_TTL = 55 * 60 * 1000;
+const PROFILE_SIGNED_URL_TTL = 3600;
+const PROFILE_ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+
+let adminProfileImageUrl = null;
+let adminProfileImagePath = '';
+let profileModalOpen = false;
+let profileUploading = false;
+
 const PROFILE = [
     'dashboard.view',
     'profile.view',
@@ -427,6 +439,496 @@ function getProfileInitials(name) {
         .join('');
 }
 
+function getProfileCacheKey(userId, path) {
+    return `admin_avatar_${userId}_${path}`;
+}
+
+function cacheProfileImage(userId, path, signedUrl) {
+    if (!userId || !path || !signedUrl) return;
+
+    try {
+        sessionStorage.setItem(
+            getProfileCacheKey(userId, path),
+            JSON.stringify({
+                url: signedUrl,
+                expiresAt: Date.now() + PROFILE_CACHE_TTL,
+            })
+        );
+    } catch (error) {
+        console.warn('Unable to cache admin profile picture:', error);
+    }
+}
+
+function clearProfileImageCache(userId, path) {
+    if (!userId || !path) return;
+
+    try {
+        sessionStorage.removeItem(getProfileCacheKey(userId, path));
+    } catch (error) {
+        console.warn('Unable to clear admin profile picture cache:', error);
+    }
+}
+
+async function getProfileSignedUrl(path, userId = currentUserId) {
+    if (!path) return null;
+
+    if (userId) {
+        try {
+            const cached = sessionStorage.getItem(
+                getProfileCacheKey(userId, path)
+            );
+
+            if (cached) {
+                const parsed = JSON.parse(cached);
+
+                if (
+                    parsed?.url
+                    && Number(parsed.expiresAt) > Date.now() + 60_000
+                ) {
+                    return parsed.url;
+                }
+            }
+        } catch (error) {
+            console.warn('Unable to read admin profile picture cache:', error);
+        }
+    }
+
+    const { data, error } = await supabase.storage
+        .from(PROFILE_BUCKET)
+        .createSignedUrl(path, PROFILE_SIGNED_URL_TTL);
+
+    if (error) {
+        console.error('Admin profile signed URL failed:', error);
+        return null;
+    }
+
+    const signedUrl = data?.signedUrl || null;
+
+    if (signedUrl && userId) {
+        cacheProfileImage(userId, path, signedUrl);
+    }
+
+    return signedUrl;
+}
+
+function setProfileAvatar(avatar, name, imageUrl) {
+    if (!avatar) return;
+
+    avatar.replaceChildren();
+
+    if (!imageUrl) {
+        avatar.textContent = getProfileInitials(name);
+        return;
+    }
+
+    const image = document.createElement('img');
+    image.src = imageUrl;
+    image.alt = 'Administrator profile picture';
+    image.loading = 'eager';
+    image.decoding = 'async';
+
+    Object.assign(image.style, {
+        width: '100%',
+        height: '100%',
+        objectFit: 'cover',
+        objectPosition: 'center 20%',
+        borderRadius: 'inherit',
+        display: 'block',
+    });
+
+    image.addEventListener('error', () => {
+        avatar.replaceChildren(
+            document.createTextNode(getProfileInitials(name))
+        );
+    }, { once: true });
+
+    avatar.append(image);
+}
+
+async function loadAdminProfilePicture() {
+    const path = currentUser?.user_metadata?.avatar_path || '';
+
+    adminProfileImagePath = path;
+    adminProfileImageUrl = path
+        ? await getProfileSignedUrl(path, currentUserId)
+        : null;
+
+    const name = getProfileName();
+
+    const profileAvatar = $('.admin-profile-avatar');
+    const headerAvatar = document.getElementById('adminAvatar');
+
+    setProfileAvatar(profileAvatar, name, adminProfileImageUrl);
+    setProfileAvatar(headerAvatar, name, adminProfileImageUrl);
+}
+
+function updateAdminProfilePicture(path, signedUrl) {
+    adminProfileImagePath = path;
+    adminProfileImageUrl = signedUrl;
+
+    const name = getProfileName();
+
+    setProfileAvatar($('.admin-profile-avatar'), name, signedUrl);
+    setProfileAvatar(document.getElementById('adminAvatar'), name, signedUrl);
+}
+
+function openAdminProfilePictureModal() {
+    if (profileModalOpen || profileUploading || !currentUserId) return;
+
+    profileModalOpen = true;
+
+    const previousFocus = document.activeElement;
+    const overlay = h('div', {
+        class: 'app-modal admin-profile-picture-modal',
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-labelledby': 'admin-profile-picture-title',
+    });
+
+    const fileInput = h('input', {
+        type: 'file',
+        accept: PROFILE_ALLOWED_TYPES.join(','),
+        'aria-label': 'Choose profile picture',
+    });
+
+    fileInput.hidden = true;
+
+    const preview = h('div', {
+        class: 'admin-profile-picture-preview',
+    });
+
+    Object.assign(preview.style, {
+        width: '144px',
+        height: '144px',
+        margin: '18px auto',
+        borderRadius: '50%',
+        overflow: 'hidden',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        fontSize: '42px',
+        fontWeight: '700',
+        background: 'var(--surface-secondary, #e9edf0)',
+    });
+
+    const message = h('p', {
+        class: 'app-modal-message',
+        'aria-live': 'polite',
+    });
+
+    const chooseButton = h(
+        'button',
+        {
+            type: 'button',
+            class: 'btn btn-secondary',
+        },
+        'Choose Image'
+    );
+
+    const cancelButton = h(
+        'button',
+        {
+            type: 'button',
+            class: 'btn btn-secondary',
+        },
+        'Cancel'
+    );
+
+    const saveButton = h(
+        'button',
+        {
+            type: 'button',
+            class: 'btn btn-primary',
+            disabled: true,
+        },
+        'Save Picture'
+    );
+
+    let selectedFile = null;
+    let previewUrl = null;
+    let submitting = false;
+
+    const clearPreviewUrl = () => {
+        if (previewUrl) {
+            URL.revokeObjectURL(previewUrl);
+            previewUrl = null;
+        }
+    };
+
+    const showCurrentPicture = () => {
+        preview.replaceChildren();
+
+        if (adminProfileImageUrl) {
+            const image = document.createElement('img');
+            image.src = adminProfileImageUrl;
+            image.alt = 'Current administrator profile picture';
+
+            Object.assign(image.style, {
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+            });
+
+            preview.append(image);
+        } else {
+            preview.textContent = getProfileInitials(getProfileName());
+        }
+    };
+
+    const close = () => {
+        if (submitting) return;
+
+        document.removeEventListener('keydown', onKeydown, true);
+        clearPreviewUrl();
+        overlay.remove();
+        profileModalOpen = false;
+        previousFocus?.focus?.();
+    };
+
+    const onKeydown = (event) => {
+        if (event.key === 'Escape' && !submitting) {
+            event.preventDefault();
+            close();
+        }
+    };
+
+    showCurrentPicture();
+
+    fileInput.addEventListener('change', () => {
+        const file = fileInput.files?.[0];
+
+        if (!file) return;
+
+        if (!PROFILE_ALLOWED_TYPES.includes(file.type)) {
+            toast('Only JPG, PNG, and WEBP images are allowed.');
+            fileInput.value = '';
+            selectedFile = null;
+            saveButton.disabled = true;
+            return;
+        }
+
+        if (file.size > PROFILE_MAX_SIZE) {
+            toast('Profile picture must not exceed 3 MB.');
+            fileInput.value = '';
+            selectedFile = null;
+            saveButton.disabled = true;
+            return;
+        }
+
+        clearPreviewUrl();
+
+        selectedFile = file;
+        previewUrl = URL.createObjectURL(file);
+
+        const image = document.createElement('img');
+        image.src = previewUrl;
+        image.alt = 'New profile picture preview';
+
+        Object.assign(image.style, {
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+        });
+
+        preview.replaceChildren(image);
+        message.textContent = file.name;
+        saveButton.disabled = false;
+    });
+
+    chooseButton.addEventListener('click', () => {
+        if (!submitting) fileInput.click();
+    });
+
+    cancelButton.addEventListener('click', close);
+
+    overlay.addEventListener('mousedown', (event) => {
+        if (event.target === overlay) close();
+    });
+
+    saveButton.addEventListener('click', async () => {
+        if (!selectedFile || submitting) return;
+
+        const extensions = {
+            'image/jpeg': 'jpg',
+            'image/png': 'png',
+            'image/webp': 'webp',
+        };
+
+        const extension = extensions[selectedFile.type];
+
+        if (!extension) {
+            toast('Unsupported image format.');
+            return;
+        }
+
+        submitting = true;
+        profileUploading = true;
+
+        chooseButton.disabled = true;
+        cancelButton.disabled = true;
+        saveButton.disabled = true;
+        saveButton.textContent = 'Uploading...';
+        message.textContent = 'Uploading your profile picture...';
+
+        let uploadedPath = null;
+        let metadataUpdated = false;
+
+        try {
+            const {
+                data: userResult,
+                error: userError,
+            } = await supabase.auth.getUser();
+
+            if (userError) throw userError;
+
+            const authenticatedUser = userResult?.user;
+
+            if (
+                !authenticatedUser
+                || authenticatedUser.id !== currentUserId
+            ) {
+                throw new Error('Authenticated administrator could not be verified.');
+            }
+
+            const previousPath =
+                authenticatedUser.user_metadata?.avatar_path || '';
+
+            const newPath =
+                `${authenticatedUser.id}/profile-${Date.now()}.${extension}`;
+
+            const { error: uploadError } = await supabase.storage
+                .from(PROFILE_BUCKET)
+                .upload(newPath, selectedFile, {
+                    cacheControl: '3600',
+                    contentType: selectedFile.type,
+                    upsert: false,
+                });
+
+            if (uploadError) throw uploadError;
+
+            uploadedPath = newPath;
+
+            const updatedMetadata = {
+                ...(authenticatedUser.user_metadata || {}),
+                avatar_path: newPath,
+            };
+
+            const {
+                data: updateResult,
+                error: updateError,
+            } = await supabase.auth.updateUser({
+                data: updatedMetadata,
+            });
+
+            if (updateError) throw updateError;
+
+            if (!updateResult?.user) {
+                throw new Error('Profile picture metadata could not be confirmed.');
+            }
+
+            metadataUpdated = true;
+            currentUser = updateResult.user;
+
+            const signedUrl = await getProfileSignedUrl(
+                newPath,
+                currentUserId
+            );
+
+            if (!signedUrl) {
+                throw new Error(
+                    'Picture was saved, but its display URL could not be generated.'
+                );
+            }
+
+            updateAdminProfilePicture(newPath, signedUrl);
+
+            if (previousPath && previousPath !== newPath) {
+                clearProfileImageCache(currentUserId, previousPath);
+
+                const { error: removeError } = await supabase.storage
+                    .from(PROFILE_BUCKET)
+                    .remove([previousPath]);
+
+                if (removeError) {
+                    console.warn(
+                        'Previous administrator profile picture could not be removed:',
+                        removeError
+                    );
+                }
+            }
+
+            // Automatically close the modal after a successful update.
+            document.removeEventListener('keydown', onKeydown, true);
+            clearPreviewUrl();
+            overlay.remove();
+            profileModalOpen = false;
+
+            toast('Profile picture updated successfully.');
+        } catch (error) {
+            console.error('Admin profile picture upload failed:', error);
+
+            if (uploadedPath && !metadataUpdated) {
+                const { error: cleanupError } = await supabase.storage
+                    .from(PROFILE_BUCKET)
+                    .remove([uploadedPath]);
+
+                if (cleanupError) {
+                    console.warn(
+                        'Uploaded profile picture cleanup failed:',
+                        cleanupError
+                    );
+                }
+            }
+
+            message.textContent =
+                error?.message || 'Unable to update profile picture.';
+
+            toast(error?.message || 'Could not upload profile picture.');
+        } finally {
+            profileUploading = false;
+
+            if (overlay.isConnected) {
+                submitting = false;
+                chooseButton.disabled = false;
+                cancelButton.disabled = false;
+                saveButton.disabled = !selectedFile;
+                saveButton.textContent = 'Save Picture';
+            }
+        }
+    });
+
+    const card = h(
+        'div',
+        { class: 'app-modal-card admin-profile-picture-card' },
+
+        h('h3', { id: 'admin-profile-picture-title' }, 'Change Profile Picture'),
+
+        h(
+            'p',
+            { class: 'app-modal-message' },
+            'Choose a JPG, PNG, or WEBP image. Maximum file size is 3 MB.'
+        ),
+
+        preview,
+        fileInput,
+        message,
+
+        h(
+            'div',
+            { class: 'app-modal-actions' },
+            chooseButton,
+            cancelButton,
+            saveButton
+        )
+    );
+
+    overlay.append(card);
+
+    document.addEventListener('keydown', onKeydown, true);
+    document.body.append(overlay);
+    cancelButton.focus();
+}
+
 function renderProfileField(label, value) {
     return h(
         'div',
@@ -703,6 +1205,20 @@ function renderProfileSection() {
     const role = currentProfile?.role || 'admin';
     const status = currentProfile?.status || 'Active';
 
+    const avatar = h(
+        'button',
+        {
+            type: 'button',
+            class: 'admin-profile-avatar',
+            title: 'Change profile picture',
+            'aria-label': 'Change administrator profile picture',
+            onclick: openAdminProfilePictureModal,
+        },
+        getProfileInitials(name)
+    );
+
+    setProfileAvatar(avatar, name, adminProfileImageUrl);
+
     const copyButton = h(
         'button',
         {
@@ -756,11 +1272,7 @@ function renderProfileSection() {
             h(
                 'div',
                 { class: 'admin-profile-identity' },
-                h(
-                    'div',
-                    { class: 'admin-profile-avatar' },
-                    getProfileInitials(name)
-                ),
+                avatar,
                 h(
                     'div',
                     { class: 'admin-profile-identity-info' },
@@ -2136,6 +2648,12 @@ function render() {
         ),
         content
     );
+
+    // Re-apply the current signed image whenever the profile section is re-rendered.
+    const profileAvatar = $('.admin-profile-avatar');
+    if (profileAvatar) {
+        setProfileAvatar(profileAvatar, getProfileName(), adminProfileImageUrl);
+    }
 }
 
 // ----------------------------------------
@@ -2686,6 +3204,9 @@ async function init() {
 
         await loadCurrentProfile();
 
+        // Load the saved administrator avatar from Auth user_metadata.
+        await loadAdminProfilePicture();
+
         const { data: catalogData, error: catalogError } = await supabase
             .from('permission_catalog')
             .select('permission_key, module_name, action_name, description')
@@ -2749,6 +3270,11 @@ async function renderView(viewRoot) {
 
     currentUser = null;
     currentProfile = null;
+
+    adminProfileImageUrl = null;
+    adminProfileImagePath = '';
+    profileModalOpen = false;
+    profileUploading = false;
 
     loading = false;
     saving = false;

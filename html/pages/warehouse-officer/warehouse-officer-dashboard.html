@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="en">
 
@@ -16,10 +17,12 @@
             display: none !important;
         }
     </style>
+
     <link rel="icon" href="/assets/favicon.ico" sizes="48x48">
     <link rel="icon" href="/assets/favicon-32.png" type="image/png" sizes="32x32">
     <link rel="icon" href="/assets/favicon-16.png" type="image/png" sizes="16x16">
     <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+
     <title>Warehouse Officer | Tanikala</title>
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -44,7 +47,7 @@
     <link rel="stylesheet" href="../../../css/shared/notifications.css">
     <link rel="stylesheet" href="../../../css/warehouse-officer/sidebar.css">
 
-    <!-- Restore the saved theme before page content renders. -->
+    <!-- Restore the saved theme -->
     <script>
         document.documentElement.dataset.theme =
             localStorage.getItem('theme') || 'light';
@@ -54,7 +57,7 @@
 <body>
     <div class="shell">
 
-        <!-- SIDEBAR -->
+        <!-- Sidebar -->
         <aside class="sidebar">
 
             <div class="logo">
@@ -62,10 +65,9 @@
                 <img src="../../../assets/logo.png" alt="Tanikala Logo" class="logo-image">
             </div>
 
-            <!-- Warehouse Officer sections -->
+            <!-- Warehouse Officer Navigation -->
             <nav class="nav" aria-label="Warehouse Officer sections">
 
-                <!-- Dashboard -->
                 <a href="#dashboard" data-view="dashboard">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                         <rect x="3" y="3" width="7" height="9" rx="1.5" />
@@ -76,7 +78,6 @@
                     Dashboard
                 </a>
 
-                <!-- Harvest Records -->
                 <a href="#harvest-records" data-view="harvest-records">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                         <path d="M7 3h10l4 4v14H3V3h4Z" />
@@ -86,7 +87,6 @@
                     Harvest Records
                 </a>
 
-                <!-- Fertilizer Inventory -->
                 <a href="#fertilizer-inventory" data-view="fertilizer-inventory">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                         <path d="M12 22V12" />
@@ -96,7 +96,6 @@
                     Fertilizer Inventory
                 </a>
 
-                <!-- Pesticide Inventory -->
                 <a href="#pesticide-inventory" data-view="pesticide-inventory">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                         <path d="M9 3h6" />
@@ -106,7 +105,6 @@
                     Pesticide Inventory
                 </a>
 
-                <!-- Equipment -->
                 <a href="#equipment" data-view="equipment">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                         <path d="M14.7 6.3a5 5 0 0 0-6.4 6.4L3 18l3 3 5.3-5.3a5 5 0 0 0 6.4-6.4l-3 3-3-3 3-3Z" />
@@ -114,7 +112,6 @@
                     Equipment
                 </a>
 
-                <!-- Harvest Inventory -->
                 <a href="#harvest-inventory" data-view="harvest-inventory">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                         <path d="M3 10h18l-1.5 10H4.5L3 10Z" />
@@ -124,7 +121,6 @@
                     Harvest Inventory
                 </a>
 
-                <!-- Deliveries -->
                 <a href="#deliveries" data-view="deliveries">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                         <path d="M3 7h11v11H3z" />
@@ -135,16 +131,6 @@
                     Deliveries
                 </a>
 
-                <!-- Settings -->
-                <a href="#settings" data-view="settings">
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M4 7h9M17 7h3M4 17h3M11 17h9" />
-                        <circle cx="15" cy="7" r="2" />
-                        <circle cx="9" cy="17" r="2" />
-                    </svg>
-                    Settings
-                </a>
-
             </nav>
 
             <button type="button" id="logoutButton" class="nav-logout">
@@ -153,21 +139,25 @@
 
         </aside>
 
-        <!-- MAIN CONTENT -->
+        <!-- Main Content -->
         <main class="main">
 
-            <!-- TOPBAR -->
+            <!-- Topbar -->
             <header class="topbar">
 
                 <label class="search">
-                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"
-                        stroke-linecap="round" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
+                        stroke-width="2" stroke-linecap="round" aria-hidden="true">
                         <circle cx="11" cy="11" r="7" />
                         <path d="m20 20-3.5-3.5" />
                     </svg>
 
-                    <input id="woSearch" type="search" placeholder="Search harvest records, inventory, or equipment..."
-                        aria-label="Search warehouse records" autocomplete="off">
+                    <input
+                        id="woSearch"
+                        type="search"
+                        placeholder="Search harvest records, inventory, or equipment..."
+                        aria-label="Search warehouse records"
+                        autocomplete="off">
                 </label>
 
                 <div class="topbar-right">
@@ -175,40 +165,76 @@
                     <div class="chip">
                         <span id="todayLabel"></span>
 
-                        <button type="button" id="themeToggle" class="icon-btn" aria-label="Switch theme">
+                        <button
+                            type="button"
+                            id="themeToggle"
+                            class="icon-btn"
+                            aria-label="Switch theme">
 
-                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
-                                stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <svg
+                                viewBox="0 0 24 24"
+                                width="18"
+                                height="18"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                aria-hidden="true">
+
                                 <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" />
-                            </svg>
 
+                            </svg>
                         </button>
                     </div>
 
-                    <span class="avatar" id="woAvatar" aria-hidden="true">
+                    <!-- Avatar opens Settings -->
+                    <button
+                        type="button"
+                        class="avatar"
+                        id="woAvatar"
+                        aria-label="Open Settings"
+                        title="Settings">
+
                         WO
-                    </span>
+
+                    </button>
 
                 </div>
 
             </header>
 
-            <!-- DYNAMIC PAGE CONTENT -->
-            <div id="view" role="region" aria-live="polite">
+            <!-- Dashboard View -->
+            <div
+                id="view"
+                role="region"
+                aria-live="polite">
             </div>
 
         </main>
 
     </div>
 
-    <!-- TOAST NOTIFICATION -->
-    <div id="toast" class="toast" role="status" hidden>
+    <!-- Toast -->
+    <div
+        id="toast"
+        class="toast"
+        role="status"
+        hidden>
     </div>
 
-    <!-- WAREHOUSE OFFICER ENTRY POINT -->
+    <!-- Scripts -->
     <script type="module" src="../../../js/warehouse-officer/main.js"></script>
     <script type="module" src="../../../js/warehouse-officer/sidebar.js"></script>
 
-</body>
+    <!-- Avatar opens Settings -->
+    <script type="module">
+        const woAvatar = document.getElementById('woAvatar');
 
+        woAvatar?.addEventListener('click', () => {
+            location.hash = 'settings';
+        });
+    </script>
+
+</body>
 </html>

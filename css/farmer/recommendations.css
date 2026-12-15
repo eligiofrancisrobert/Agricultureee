@@ -1,19 +1,16 @@
-/* ============ TOOLBAR (heading + search/filter) ============ */
-
+/* ============ TOOLBAR ============ */
 .recommendations-toolbar {
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-between;
     align-items: flex-end;
-    flex-wrap: wrap;
     gap: var(--space-md);
 }
-
 .recommendations-toolbar .section-heading {
     display: grid;
     gap: var(--space-xs);
     min-width: 0;
 }
-
 .recommendations-toolbar .section-heading h2 {
     margin: 0;
     font-family: 'Outfit', 'Poppins', sans-serif;
@@ -21,19 +18,16 @@
     font-weight: 600;
     color: var(--primary-text);
 }
-
 .recommendations-toolbar .section-heading p {
     margin: 0;
     font-size: var(--fs-sm);
     color: var(--secondary-text);
 }
-
 .recommendation-filters {
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-sm);
 }
-
 .recommendation-filters input,
 .recommendation-filters select {
     min-width: 0;
@@ -44,27 +38,21 @@
     background: var(--surface-card);
     border: 1px solid var(--border);
     border-radius: var(--radius);
-    transition: background-color 0.3s ease, border-color 0.3s ease;
 }
-
-.recommendation-filters input {
-    width: 260px;
-}
-
-.recommendation-filters input:focus,
-.recommendation-filters select:focus {
+.recommendation-filters input { width: 260px; }
+.recommendation-filters input:focus-visible,
+.recommendation-filters select:focus-visible,
+.recommendation-card-toggle:focus-visible {
     outline: 2px solid var(--primary-color);
     outline-offset: 2px;
 }
 
-/* ============ SUMMARY CARDS ============ */
-
+/* ============ SUMMARY ============ */
 .recommendation-summary {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
     gap: var(--space-md);
 }
-
 .recommendation-summary .summary-card {
     display: flex;
     flex-direction: column;
@@ -73,17 +61,12 @@
     background: var(--surface-card);
     border: 1px solid var(--border);
     border-radius: var(--radius);
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
     color: var(--primary-text);
-    transition: background-color 0.3s ease, border-color 0.3s ease;
 }
-
 .recommendation-summary .summary-card span {
     font-size: var(--fs-xs);
-    font-weight: 400;
     color: var(--secondary-text);
 }
-
 .recommendation-summary .summary-card h3 {
     margin: 0;
     font-family: 'Outfit', 'Poppins', sans-serif;
@@ -92,123 +75,144 @@
     color: var(--primary-color);
 }
 
-/* ============ RECOMMENDATION LIST (responsive grid) ============ */
-
+/* ============ LIST + CARD ============ */
 .recommendation-list {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
     gap: var(--space-md);
-    align-items: start;
+    align-items: stretch;
 }
+/* Kapag may naka-expand, hindi na hahaba ang katabing cards */
+.recommendation-list:has(.is-expanded) { align-items: start; }
 
+/* Walang fixed height, para walang napuputol */
 .recommendation-card {
     display: flex;
     flex-direction: column;
-    gap: var(--space-md);
-    max-width: 520px;
+    gap: var(--space-sm);
+    min-width: 0;
     padding: var(--space-md);
     background: var(--surface-card);
     border: 1px solid var(--border);
     border-radius: var(--radius);
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
     color: var(--primary-text);
-    transition: background-color 0.3s ease, border-color 0.3s ease;
+    transition: border-color 0.2s ease;
 }
-
 .recommendation-card:hover {
     border-color: color-mix(in srgb, var(--primary-color) 40%, var(--border));
 }
-
-/* ---------- Header ---------- */
-
 .recommendation-card-header {
     display: flex;
     justify-content: space-between;
     align-items: flex-start;
-    gap: var(--space-md);
-    padding-bottom: var(--space-sm);
-    border-bottom: 1px solid var(--border);
+    gap: var(--space-sm);
 }
-
 .recommendation-card h3 {
+    flex: 1;
     min-width: 0;
     margin: 0;
     font-family: 'Outfit', 'Poppins', sans-serif;
     font-size: var(--fs-md);
-    font-weight: 500;
-    line-height: 1.3;
+    font-weight: 600;
+    line-height: 1.35;
     overflow-wrap: anywhere;
 }
 
 /* ---------- Tags ---------- */
-
 .recommendation-tag {
     --tag-color: var(--primary-color);
-
-    display: inline-block;
     flex-shrink: 0;
     padding: 0.3rem 0.7rem;
     border-radius: 999px;
     font-size: var(--fs-xs);
     font-weight: 600;
-    line-height: 1.2;
+    line-height: 1.3;
     white-space: nowrap;
     text-transform: capitalize;
     color: var(--tag-color);
     background: color-mix(in srgb, var(--tag-color) 15%, transparent);
 }
+.recommendation-card--monitoring .recommendation-card-header .recommendation-tag {
+    --tag-color: var(--success);
+}
+.recommendation-card--inspection .recommendation-card-header .recommendation-tag {
+    --tag-color: var(--secondary);
+}
 
+/* Date, growth, condition: simpleng text na lang, hindi na pills */
 .recommendation-meta {
     display: flex;
     flex-wrap: wrap;
-    gap: var(--space-xs) var(--space-sm);
+    gap: 0.25rem 1rem;
+    padding-bottom: var(--space-sm);
+    border-bottom: 1px solid var(--border);
 }
-
 .recommendation-meta .recommendation-tag {
     --tag-color: var(--secondary-text);
+    flex-shrink: 1;
+    padding: 0;
+    background: none;
+    font-weight: 400;
     white-space: normal;
-    overflow-wrap: anywhere;
 }
 
 /* ---------- Sections ---------- */
-
 .recommendation-section {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-xs);
-    padding-top: var(--space-md);
-    border-top: 1px solid var(--border);
+    display: grid;
+    gap: 0.25rem;
+    min-width: 0;
 }
-
 .recommendation-section strong {
     font-size: var(--fs-xs);
     font-weight: 600;
     color: var(--primary-color);
 }
-
 .recommendation-section p {
     margin: 0;
     font-size: var(--fs-sm);
-    line-height: 1.7;
+    line-height: 1.6;
     color: var(--secondary-text);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
-
-/* Optional: add "recommendation-section--primary" in JS to the Recommended Action block */
 .recommendation-section--primary {
     padding: var(--space-sm) var(--space-md);
     background: var(--background);
-    border: 1px solid var(--border);
     border-radius: var(--radius);
 }
+.recommendation-section--primary p { color: var(--primary-text); }
 
-.recommendation-section--primary p {
-    color: var(--primary-text);
+/* ---------- Collapsed: gumagana lang kung may toggle button ---------- */
+.recommendation-card:has(.recommendation-card-toggle):not(.is-expanded)
+.recommendation-section ~ .recommendation-section {
+    display: none;
+}
+.recommendation-card:has(.recommendation-card-toggle):not(.is-expanded)
+.recommendation-section p {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    overflow: hidden;
+}
+.recommendation-card-toggle {
+    width: 100%;
+    margin-top: auto;
+    padding: 0.65rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: transparent;
+    color: var(--primary-color);
+    font: inherit;
+    font-size: var(--fs-sm);
+    font-weight: 600;
+    cursor: pointer;
+}
+.recommendation-card-toggle:hover {
+    background: color-mix(in srgb, var(--primary-color) 10%, transparent);
+    border-color: var(--primary-color);
 }
 
-/* ============ LOADING / EMPTY / ERROR ============ */
-
+/* ============ LOADING / EMPTY ============ */
 .recommendation-list .loading-state,
 .recommendation-empty {
     grid-column: 1 / -1;
@@ -222,41 +226,17 @@
     color: var(--secondary-text);
 }
 
-/* ============ RESPONSIVE ============ */
-
+/* ============ MOBILE ============ */
 @media (max-width: 700px) {
-    .recommendation-list {
-        grid-template-columns: minmax(0, 1fr);
-    }
-
-    .recommendation-card {
-        max-width: none;
-        padding: var(--space-sm) var(--space-md);
-    }
-
-    .recommendation-filters {
-        width: 100%;
-    }
-
+    .recommendation-filters { width: 100%; }
     .recommendation-filters input,
     .recommendation-filters select {
         flex: 1 1 100%;
         width: 100%;
     }
 }
-
 @media (max-width: 480px) {
     .recommendation-card-header {
         flex-direction: column;
     }
-}
-
-/* ============ SOURCE VARIANTS (optional: add class in JS) ============ */
-
-.recommendation-card--monitoring .recommendation-card-header .recommendation-tag {
-    --tag-color: var(--success);
-}
-
-.recommendation-card--inspection .recommendation-card-header .recommendation-tag {
-    --tag-color: var(--secondary);
 }

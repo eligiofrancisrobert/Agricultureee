@@ -1,9 +1,20 @@
+
 import { supabase } from "../connection.js";
 import { h, toast } from "../admin/ui.js";
 
 const MIN_PASSWORD_LENGTH = 15;
 const OTP_LENGTH = 6;
 const OTP_COOLDOWN = 60;
+
+const PROFILE_BUCKET = "change-profile";
+const PROFILE_MAX_SIZE = 3 * 1024 * 1024;
+const PROFILE_CACHE_TTL = 55 * 60 * 1000;
+
+const PROFILE_ALLOWED_TYPES = [
+    "image/jpeg",
+    "image/png",
+    "image/webp"
+];
 
 let cooldownTimer = null;
 
@@ -18,23 +29,30 @@ const stopCooldownTimer = () => {
 
 async function writeAuthAudit(action, userId, newData = {}) {
     if (!userId) {
-        console.error('Auth audit skipped: User ID is unavailable.');
-        return;
+        console.error("Auth audit skipped: User ID is unavailable.");
+        return { success: false };
     }
 
-    const { error } = await supabase.rpc('write_auth_audit', {
+    const { data, error } = await supabase.rpc("write_auth_audit", {
         p_action: action,
         p_target_user_id: userId,
         p_old_data: {},
-        p_new_data: newData
+        p_new_data: {
+            ...newData,
+            recorded_at: new Date().toISOString()
+        }
     });
 
     if (error) {
-        console.error('Agricultural Technician auth audit failed:', {
+        console.error("Agricultural Technician auth audit failed:", {
             action,
             error
         });
+
+        return { success: false, error };
     }
+
+    return { success: true, data };
 }
 
 /* ============================================================
@@ -124,10 +142,109 @@ const panelHeader = (title, subtitle, extra = "") =>
     );
 
 /* ============================================================
+   PROFILE PICTURE HELPERS
+   ============================================================ */
+
+function getProfileExtension(file) {
+    const extensions = {
+        "image/jpeg": "jpg",
+        "image/png": "png",
+        "image/webp": "webp"
+    };
+
+    return extensions[file.type] || null;
+}
+
+function getProfileCacheKey(userId, path) {
+    return `at_avatar_${userId}_${path}`;
+}
+
+function cacheProfileImage(userId, path, signedUrl) {
+    if (!userId || !path || !signedUrl) return;
+
+    try {
+        sessionStorage.setItem(
+            getProfileCacheKey(userId, path),
+            JSON.stringify({
+                url: signedUrl,
+                expiresAt: Date.now() + PROFILE_CACHE_TTL
+            })
+        );
+    } catch (error) {
+        console.warn("Unable to cache profile picture:", error);
+    }
+}
+
+function clearProfileImageCache(userId, path) {
+    if (!userId || !path) return;
+
+    try {
+        sessionStorage.removeItem(
+            getProfileCacheKey(userId, path)
+        );
+    } catch (error) {
+        console.warn("Unable to clear profile picture cache:", error);
+    }
+}
+
+async function getProfileSignedUrl(path, userId = null) {
+    if (!path) return null;
+
+    const { data, error } = await supabase.storage
+        .from(PROFILE_BUCKET)
+        .createSignedUrl(path, 3600);
+
+    if (error) {
+        console.error("Profile signed URL failed:", error);
+        return null;
+    }
+
+    const signedUrl = data?.signedUrl || null;
+
+    if (signedUrl && userId) {
+        cacheProfileImage(userId, path, signedUrl);
+    }
+
+    return signedUrl;
+}
+
+function setProfileAvatar(avatar, name, imageUrl) {
+    if (!avatar) return;
+
+    avatar.replaceChildren();
+
+    if (imageUrl) {
+        const image = h("img", {
+            src: imageUrl,
+            alt: "Account profile picture",
+            loading: "eager",
+            decoding: "async"
+        });
+
+        image.style.width = "100%";
+        image.style.height = "100%";
+        image.style.objectFit = "cover";
+        image.style.objectPosition = "center 20%";
+        image.style.borderRadius = "inherit";
+        image.style.display = "block";
+
+        image.addEventListener("error", () => {
+            avatar.replaceChildren(
+                document.createTextNode(initials(name))
+            );
+        }, { once: true });
+
+        avatar.append(image);
+    } else {
+        avatar.textContent = initials(name);
+    }
+}
+
+/* ============================================================
    PROFILE PANEL
    ============================================================ */
 
-function profilePanel(user, staff) {
+async function profilePanel(user, staff) {
     const email = user?.email || "";
 
     const name =
@@ -137,11 +254,467 @@ function profilePanel(user, staff) {
         email.split("@")[0] ||
         "Agricultural Technician";
 
-    const status = String(staff?.status || "");
+    const status = String(staff?.status || "unknown");
 
     const isActive = ["active", "approved"].includes(
         status.toLowerCase()
     );
+
+    const avatar = h(
+        "span",
+        {
+            class: "at-profile-avatar",
+            role: "button",
+            tabindex: "0",
+            title: "Change profile picture",
+            "aria-label": "Change profile picture"
+        },
+        initials(name)
+    );
+
+    let avatarPath = user?.user_metadata?.avatar_path || "";
+
+    let initialSignedUrl = await getProfileSignedUrl(
+        avatarPath,
+        user.id
+    );
+
+    const headerAvatar = document.getElementById("userInitial");
+
+    setProfileAvatar(avatar, name, initialSignedUrl);
+
+    if (headerAvatar) {
+        setProfileAvatar(headerAvatar, name, initialSignedUrl);
+    }
+
+    avatar.style.cursor = "pointer";
+
+    /* ---------- File Input ---------- */
+
+    const fileInput = h("input", {
+        type: "file",
+        accept: PROFILE_ALLOWED_TYPES.join(","),
+        "aria-label": "Choose profile picture"
+    });
+
+    fileInput.hidden = true;
+
+    let previewUrl = null;
+    let selectedFile = null;
+    let uploading = false;
+
+    /* ---------- Modal ---------- */
+
+    const modal = h("div", {
+        class: "at-profile-modal",
+        role: "dialog",
+        "aria-modal": "true",
+        "aria-labelledby": "atProfileModalTitle"
+    });
+
+    modal.hidden = true;
+
+    const modalPreview = h(
+        "div",
+        { class: "at-profile-modal-preview" },
+        initials(name)
+    );
+
+    const modalMessage = h("p", {
+        class: "at-profile-modal-message",
+        "aria-live": "polite"
+    });
+
+    const chooseButton = h(
+        "button",
+        {
+            class: "at-button at-button-secondary",
+            type: "button"
+        },
+        "Choose image"
+    );
+
+    const cancelButton = h(
+        "button",
+        {
+            class: "at-button at-button-secondary",
+            type: "button"
+        },
+        "Cancel"
+    );
+
+    const saveButton = h(
+        "button",
+        {
+            class: "at-button",
+            type: "button",
+            disabled: true
+        },
+        "Save picture"
+    );
+
+    /* ---------- Modal Helpers ---------- */
+
+    const clearPreview = () => {
+        if (previewUrl) {
+            URL.revokeObjectURL(previewUrl);
+            previewUrl = null;
+        }
+    };
+
+    const closeModal = () => {
+        if (uploading) return;
+
+        modal.hidden = true;
+
+        selectedFile = null;
+        fileInput.value = "";
+
+        clearPreview();
+
+        modalMessage.textContent = "";
+        saveButton.disabled = true;
+
+        setProfileAvatar(avatar, name, initialSignedUrl);
+    };
+
+    const openModal = () => {
+        modal.hidden = false;
+
+        selectedFile = null;
+        fileInput.value = "";
+
+        modalMessage.textContent = "";
+        saveButton.disabled = true;
+
+        clearPreview();
+
+        modalPreview.replaceChildren(
+            document.createTextNode(initials(name))
+        );
+
+        const currentImage = avatar.querySelector("img");
+
+        if (currentImage?.src) {
+            const image = document.createElement("img");
+
+            image.src = currentImage.src;
+            image.alt = "Current profile picture";
+
+            modalPreview.replaceChildren(image);
+        }
+
+        cancelButton.focus();
+    };
+
+    avatar.addEventListener("click", openModal);
+
+    avatar.addEventListener("keydown", event => {
+        if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            openModal();
+        }
+    });
+
+    chooseButton.addEventListener("click", () => {
+        if (!uploading) {
+            fileInput.click();
+        }
+    });
+
+    /* ---------- File Selection ---------- */
+
+    fileInput.addEventListener("change", () => {
+        const file = fileInput.files?.[0];
+
+        if (!file) return;
+
+        if (!PROFILE_ALLOWED_TYPES.includes(file.type)) {
+            toast("Only JPG, PNG, and WEBP images are allowed.");
+
+            fileInput.value = "";
+            selectedFile = null;
+            saveButton.disabled = true;
+
+            return;
+        }
+
+        if (file.size > PROFILE_MAX_SIZE) {
+            toast("Profile picture must not exceed 3 MB.");
+
+            fileInput.value = "";
+            selectedFile = null;
+            saveButton.disabled = true;
+
+            return;
+        }
+
+        clearPreview();
+
+        selectedFile = file;
+        previewUrl = URL.createObjectURL(file);
+
+        const image = document.createElement("img");
+
+        image.src = previewUrl;
+        image.alt = "New profile picture preview";
+
+        modalPreview.replaceChildren(image);
+
+        modalMessage.textContent = file.name;
+        saveButton.disabled = false;
+    });
+
+    cancelButton.addEventListener("click", closeModal);
+
+    modal.addEventListener("click", event => {
+        if (event.target === modal) {
+            closeModal();
+        }
+    });
+
+    const handleEscape = event => {
+        if (event.key === "Escape" && !modal.hidden) {
+            closeModal();
+        }
+    };
+
+    document.addEventListener("keydown", handleEscape);
+
+    /* ---------- Save Profile Picture ---------- */
+
+    saveButton.addEventListener("click", async () => {
+        if (!selectedFile || uploading) return;
+
+        const extension = getProfileExtension(selectedFile);
+
+        if (!extension) {
+            toast("Unsupported image format.");
+            return;
+        }
+
+        uploading = true;
+
+        chooseButton.disabled = true;
+        cancelButton.disabled = true;
+        saveButton.disabled = true;
+        saveButton.textContent = "Uploading...";
+
+        modalMessage.textContent = "Uploading your profile picture...";
+
+        let uploadedPath = null;
+        let metadataUpdated = false;
+
+        try {
+            const {
+                data: currentUserResult,
+                error: currentUserError
+            } = await supabase.auth.getUser();
+
+            if (currentUserError) throw currentUserError;
+
+            const currentUser = currentUserResult?.user;
+
+            if (!currentUser || currentUser.id !== user.id) {
+                throw new Error(
+                    "Authenticated account could not be verified."
+                );
+            }
+
+            const previousPath =
+                currentUser.user_metadata?.avatar_path || "";
+
+            const filePath =
+                `${user.id}/profile-${Date.now()}.${extension}`;
+
+            // Upload new image.
+            const { error: uploadError } = await supabase.storage
+                .from(PROFILE_BUCKET)
+                .upload(filePath, selectedFile, {
+                    cacheControl: "3600",
+                    contentType: selectedFile.type,
+                    upsert: false
+                });
+
+            if (uploadError) throw uploadError;
+
+            uploadedPath = filePath;
+
+            // Update Auth metadata.
+            const updatedMetadata = {
+                ...(currentUser.user_metadata || {}),
+                avatar_path: filePath
+            };
+
+            const {
+                data: updateResult,
+                error: updateError
+            } = await supabase.auth.updateUser({
+                data: updatedMetadata
+            });
+
+            if (updateError) throw updateError;
+
+            if (!updateResult?.user) {
+                throw new Error(
+                    "Profile picture metadata could not be confirmed."
+                );
+            }
+
+            metadataUpdated = true;
+
+            // Generate signed URL and synchronize cache.
+            const signedUrl = await getProfileSignedUrl(
+                filePath,
+                user.id
+            );
+
+            if (!signedUrl) {
+                throw new Error(
+                    "Picture saved, but its display URL could not be generated."
+                );
+            }
+
+            // Update current path and URL.
+            avatarPath = filePath;
+            initialSignedUrl = signedUrl;
+
+            // Update Settings avatar immediately.
+            setProfileAvatar(avatar, name, signedUrl);
+
+            // Update top-right avatar if the Settings selector exists.
+            const currentHeaderAvatar =
+                document.getElementById("userInitial");
+
+            if (currentHeaderAvatar) {
+                setProfileAvatar(
+                    currentHeaderAvatar,
+                    name,
+                    signedUrl
+                );
+            }
+
+            // Ensure the new path has the correct cached URL.
+            cacheProfileImage(
+                user.id,
+                filePath,
+                signedUrl
+            );
+
+            // Clear old cached image URL.
+            if (previousPath && previousPath !== filePath) {
+                clearProfileImageCache(user.id, previousPath);
+            }
+
+            // Refresh the actual top-right avatar in main.js.
+            if (typeof window.refreshAgriculturalTechnicianAvatar === "function") {
+                await window.refreshAgriculturalTechnicianAvatar(filePath);
+            } else {
+                console.warn(
+                    "Top-right avatar refresh function is unavailable."
+                );
+            }
+
+            // Remove old image only after successful metadata update.
+            if (previousPath && previousPath !== filePath) {
+                const { error: removeError } = await supabase.storage
+                    .from(PROFILE_BUCKET)
+                    .remove([previousPath]);
+
+                if (removeError) {
+                    console.warn(
+                        "Previous profile picture could not be removed:",
+                        removeError
+                    );
+                }
+            }
+
+            // Close modal.
+            modal.hidden = true;
+
+            selectedFile = null;
+            fileInput.value = "";
+
+            clearPreview();
+
+            modalMessage.textContent = "";
+            saveButton.disabled = true;
+            saveButton.textContent = "Save picture";
+
+            toast("Profile picture updated successfully.");
+
+        } catch (error) {
+            console.error("Profile picture upload failed:", error);
+
+            if (uploadedPath && !metadataUpdated) {
+                const { error: cleanupError } = await supabase.storage
+                    .from(PROFILE_BUCKET)
+                    .remove([uploadedPath]);
+
+                if (cleanupError) {
+                    console.warn(
+                        "Uploaded profile cleanup failed:",
+                        cleanupError
+                    );
+                }
+            }
+
+            modalMessage.textContent =
+                error?.message || "Unable to update profile picture.";
+
+            toast(
+                error?.message || "Could not upload profile picture."
+            );
+
+        } finally {
+            uploading = false;
+
+            chooseButton.disabled = false;
+            cancelButton.disabled = false;
+
+            if (!modal.hidden) {
+                saveButton.disabled = !selectedFile;
+                saveButton.textContent = "Save picture";
+            }
+        }
+    });
+
+    /* ---------- Modal Content ---------- */
+
+    modal.append(
+        h(
+            "div",
+            { class: "at-profile-modal-content" },
+
+            h(
+                "h3",
+                { id: "atProfileModalTitle" },
+                "Change profile picture"
+            ),
+
+            h(
+                "p",
+                {},
+                "Choose a JPG, PNG, or WEBP image (maximum 3 MB)."
+            ),
+
+            modalPreview,
+            fileInput,
+            modalMessage,
+
+            h(
+                "div",
+                { class: "at-profile-modal-actions" },
+                chooseButton,
+                cancelButton,
+                saveButton
+            )
+        )
+    );
+
+    document.body.append(modal);
+
+    /* ---------- Copy Email ---------- */
 
     const copyEmail = email
         ? h(
@@ -177,7 +750,7 @@ function profilePanel(user, staff) {
             "div",
             { class: "at-profile-head" },
 
-            h("span", { class: "at-profile-avatar" }, initials(name)),
+            avatar,
 
             h(
                 "div",
@@ -198,7 +771,7 @@ function profilePanel(user, staff) {
             field("Role", "Agricultural Technician"),
             field("Staff ID", staff?.staff_id),
             field("Account ID", user?.id),
-            status
+            status !== "unknown"
                 ? field("Account status", isActive ? "Active" : status)
                 : "",
             field("Member since", formatDay(user?.created_at)),
@@ -363,8 +936,6 @@ function securityPanel(email, userId) {
         confirmPassword.type = type;
     });
 
-    /* ---------- OTP State ---------- */
-
     let otpSent = false;
     let verified = false;
     let submitting = false;
@@ -411,8 +982,6 @@ function securityPanel(email, userId) {
         return "Verify and change password";
     };
 
-    /* ---------- Message Helper ---------- */
-
     const showError = text => {
         message.textContent = text;
         message.hidden = false;
@@ -422,8 +991,6 @@ function securityPanel(email, userId) {
         message.textContent = "";
         message.hidden = true;
     };
-
-    /* ---------- Cooldown ---------- */
 
     const resetResend = () => {
         stopCooldownTimer();
@@ -452,16 +1019,12 @@ function securityPanel(email, userId) {
         }, 1000);
     };
 
-    /* ---------- Send Recovery OTP ---------- */
-
     const sendOtp = async () => {
         if (!email) {
             throw new Error("Your account email address is unavailable.");
         }
 
-        const { error } = await supabase.auth.resetPasswordForEmail(
-            email
-        );
+        const { error } = await supabase.auth.resetPasswordForEmail(email);
 
         if (error) throw error;
 
@@ -478,8 +1041,6 @@ function securityPanel(email, userId) {
 
         toast("Verification code sent to your email.");
     };
-
-    /* ---------- Verify Recovery OTP ---------- */
 
     const verifyRecoveryOtp = async () => {
         const code = otpInput.value.trim();
@@ -510,11 +1071,20 @@ function securityPanel(email, userId) {
         toast("Verification successful.");
     };
 
-    /* ---------- Update Password ---------- */
-
     const updatePassword = async () => {
         if (!verified) {
             throw new Error("Please verify your email code first.");
+        }
+
+        const { data: userResult, error: userError } =
+            await supabase.auth.getUser();
+
+        if (userError) throw userError;
+
+        if (!userResult?.user?.id || userResult.user.id !== userId) {
+            throw new Error(
+                "Authenticated account could not be verified. Please refresh and try again."
+            );
         }
 
         const { error } = await supabase.auth.updateUser({
@@ -523,8 +1093,7 @@ function securityPanel(email, userId) {
 
         if (error) throw error;
 
-        // Audit only after Supabase confirms the password update.
-        await writeAuthAudit(
+        const auditResult = await writeAuthAudit(
             "password_changed",
             userId,
             {
@@ -532,9 +1101,12 @@ function securityPanel(email, userId) {
                 role: "agricultural_technician"
             }
         );
-    };
 
-    /* ---------- Form ---------- */
+        return {
+            auditRecorded: auditResult.success,
+            auditError: auditResult.error || null
+        };
+    };
 
     const form = h(
         "form",
@@ -570,13 +1142,10 @@ function securityPanel(email, userId) {
         h("div", { class: "at-settings-actions" }, submit)
     );
 
-    /* ---------- Resend OTP ---------- */
-
     resend.addEventListener("click", async () => {
         if (submitting || resend.disabled) return;
 
         clearError();
-
         resend.disabled = true;
 
         try {
@@ -592,8 +1161,6 @@ function securityPanel(email, userId) {
             );
         }
     });
-
-    /* ---------- Submit ---------- */
 
     form.addEventListener("submit", async event => {
         event.preventDefault();
@@ -634,7 +1201,7 @@ function securityPanel(email, userId) {
 
             submit.textContent = "Updating password...";
 
-            await updatePassword();
+            const result = await updatePassword();
 
             form.reset();
 
@@ -656,7 +1223,18 @@ function securityPanel(email, userId) {
 
             clearError();
 
-            toast("Password updated successfully.");
+            if (result.auditRecorded) {
+                toast("Password updated and recorded in audit logs.");
+            } else {
+                console.error(
+                    "Password changed, but audit logging failed:",
+                    result.auditError
+                );
+
+                toast(
+                    "Password updated, but audit logging failed. Check the browser console."
+                );
+            }
 
         } catch (error) {
             console.error("Password recovery failed:", error);
@@ -723,13 +1301,17 @@ function sessionsPanel(userId) {
         button.textContent = "Signing out...";
 
         try {
+            if (!userId) {
+                throw new Error("Account ID is unavailable.");
+            }
+
             const { error } = await supabase.auth.signOut({
                 scope: "others"
             });
 
             if (error) throw error;
 
-            await writeAuthAudit(
+            const auditResult = await writeAuthAudit(
                 "logout_others",
                 userId,
                 {
@@ -738,7 +1320,11 @@ function sessionsPanel(userId) {
                 }
             );
 
-            toast("Signed out of all other devices.");
+            if (!auditResult.success) {
+                toast("Other devices signed out, but audit logging failed.");
+            } else {
+                toast("Signed out of all other devices.");
+            }
 
         } catch (error) {
             console.error("Sign out of other devices failed:", error);
@@ -779,7 +1365,9 @@ function sessionsPanel(userId) {
 
 export async function render(root, ctx) {
     if (!root) {
-        throw new Error("Agricultural Technician Settings requires a root element.");
+        throw new Error(
+            "Agricultural Technician Settings requires a root element."
+        );
     }
 
     stopCooldownTimer();
@@ -812,14 +1400,18 @@ export async function render(root, ctx) {
 
         const user = data?.user;
 
-        if (!user) throw new Error("No authenticated user found.");
+        if (!user) {
+            throw new Error("No authenticated user found.");
+        }
+
+        const profile = await profilePanel(user, ctx?.staff);
 
         holder.replaceChildren(
             h(
                 "div",
                 { class: "at-settings-grid" },
 
-                profilePanel(user, ctx?.staff),
+                profile,
 
                 h(
                     "div",
@@ -833,7 +1425,10 @@ export async function render(root, ctx) {
         );
 
     } catch (error) {
-        console.error("Agricultural Technician Settings failed to load:", error);
+        console.error(
+            "Agricultural Technician Settings failed to load:",
+            error
+        );
 
         holder.replaceChildren(
             h(
@@ -844,6 +1439,10 @@ export async function render(root, ctx) {
         );
     }
 }
+
+/* ============================================================
+   CLEANUP
+   ============================================================ */
 
 export function cleanup() {
     stopCooldownTimer();
