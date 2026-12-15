@@ -1,5 +1,6 @@
 import { h, donut, lineChart, pageHead, ROLE, STATUS } from './ui.js';
 import { getStats } from './api.js';
+import { initializeOnlineIndicator } from "../shared/online-status.js";
 
 const statBox = (label, value, cls = '') =>
     h('div', { class: `stat-box ${cls}` }, h('small', {}, label), h('b', {}, value));
@@ -89,4 +90,6 @@ export async function render(root) {
             h('section', { class: 'card dash-card' }, h('h2', {}, 'Users overview'), tabs, overview),
             queue),
         h('div', { class: 'grid-bottom dash-grid' }, growth, approval));
+        
+        await initializeOnlineIndicator();
 }

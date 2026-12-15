@@ -10,6 +10,65 @@
     display: none;
 }
 
+.profile .avatar#userInitial {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 42px;
+    width: 42px;
+    min-width: 42px;
+    max-width: 42px;
+    height: 42px;
+    min-height: 42px;
+    max-height: 42px;
+    aspect-ratio: 1 / 1;
+    padding: 0;
+    overflow: hidden;
+    box-sizing: border-box;
+    border-radius: 50%;
+}
+
+.profile .avatar#userInitial img {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    min-width: 100%;
+    max-width: 100%;
+    height: 100%;
+    min-height: 100%;
+    max-height: 100%;
+    object-fit: cover;
+    object-position: center 20%;
+    border-radius: 50%;
+}
+
+.profile .avatar#userInitial {
+    cursor: pointer;
+    text-decoration: none;
+}
+
+.profile .avatar#userInitial img {
+    pointer-events: none;
+}
+
+.profile {
+    position: relative;
+    z-index: 5;
+}
+
+.profile .avatar#userInitial {
+    position: relative;
+    z-index: 6;
+    pointer-events: auto;
+    cursor: pointer;
+}
+
+.profile .avatar#userInitial img {
+    pointer-events: none;
+}
+
 @media (max-width: 900px) {
     :root {
         --menu-bar-h: 64px;

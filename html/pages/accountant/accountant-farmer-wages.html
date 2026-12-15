@@ -96,14 +96,6 @@
           </svg>
           Reports
         </a>
-
-        <a href="accountant-settings.html" class="nav-link">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="12" cy="8" r="4" />
-            <path d="M4 21c0-4 4-6 8-6s8 2 8 6" />
-          </svg>
-          Settings
-        </a>
       </nav>
 
       <div class="sidebar-bottom">
@@ -142,7 +134,11 @@
           </div>
 
           <div class="profile">
-            <div class="avatar" id="userInitial">A</div>
+            <a href="accountant-settings.html"
+               class="avatar"
+               id="userInitial"
+               aria-label="Open account settings"
+               title="Account Settings">A</a>
             <div>
               <p id="userName">Accountant</p>
               <span>Accountant</span>

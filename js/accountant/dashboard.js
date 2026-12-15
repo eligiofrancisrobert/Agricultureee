@@ -1,3 +1,4 @@
+
 import { supabase } from "../connection.js";
 import {
     initAccountantPage,
@@ -6,6 +7,7 @@ import {
     formatDate,
     hasPermission
 } from "./main.js";
+import { initializeOnlineIndicator } from "../shared/online-status.js";
 
 /* ============================================================
    TANIKALA - ACCOUNTANT DASHBOARD
@@ -451,6 +453,8 @@ async function initializeDashboard() {
         const context = await initAccountantPage();
 
         if (!context) return;
+
+        await initializeOnlineIndicator();
 
         /* Check dashboard viewing permission before loading records. */
         if (!hasPermission("dashboard.view")) {

@@ -1,5 +1,6 @@
 
 import { supabase } from "../connection.js";
+import { initializeOnlineIndicator } from "../shared/online-status.js";
 import {
     initAccountantPage,
     escapeHtml,
@@ -853,6 +854,8 @@ async function initializePage() {
         const context = await initAccountantPage();
 
         if (!context) return;
+
+        await initializeOnlineIndicator();
 
         currentUser = context.user;
 

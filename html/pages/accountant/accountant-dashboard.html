@@ -18,13 +18,12 @@
   <link rel="icon" href="/assets/favicon-32.png" type="image/png" sizes="32x32">
   <link rel="icon" href="/assets/favicon-16.png" type="image/png" sizes="16x16">
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
-  <!-- Shared and page-specific stylesheets. -->
+
   <link rel="stylesheet" href="../../../css/feature/style.css">
   <link rel="stylesheet" href="../../../css/accountant/sidebar.css">
   <link rel="stylesheet" href="../../../css/accountant/accountant.css">
   <link rel="stylesheet" href="../../../css/accountant/table-cards.css">
 
-  <!-- Restore the saved theme before page content renders. -->
   <script>
     document.documentElement.dataset.theme = localStorage.getItem('theme') || 'light';
   </script>
@@ -81,7 +80,6 @@
           Sales Records
         </a>
 
-
         <a href="accountant-payment-history.html" class="nav-link">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
@@ -97,14 +95,6 @@
             <path d="M7 15l4-4 3 3 5-6" />
           </svg>
           Reports
-        </a>
-
-        <a href="accountant-settings.html" class="nav-link">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="12" cy="8" r="4" />
-            <path d="M4 21c0-4 4-6 8-6s8 2 8 6" />
-          </svg>
-          Settings
         </a>
       </nav>
 
@@ -126,6 +116,7 @@
         <div>
           <h2>Dashboard</h2>
         </div>
+
         <div class="topbar-right">
           <div class="chip">
             <span id="todayLabel"></span>
@@ -138,12 +129,15 @@
                 stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <circle cx="12" cy="12" r="4" />
                 <path
-                  d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+                  d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l-1.4-1.4M17.7 6.3l1.4-1.4" />
               </svg>
             </button>
           </div>
+
+          <!-- CLICKABLE PROFILE: OPENS SETTINGS -->
           <div class="profile">
-            <div class="avatar" id="userInitial">A</div>
+            <a href="accountant-settings.html" class="avatar" id="userInitial" aria-label="Open account settings"
+              title="Account Settings">A</a>
             <div>
               <p id="userName">Accountant</p>
               <span>Accountant</span>
@@ -168,15 +162,12 @@
         </div>
       </section>
 
-      <!-- Loading state toggled while page data is retrieved. -->
       <div class="loading-state" id="loadingState" role="status">Loading dashboard...</div>
-      <!-- Request feedback displayed by page scripts. -->
       <div class="error-state" id="errorState" hidden></div>
 
-      <!-- Page content updated by page scripts. -->
       <div class="dashboard-content" id="dashboardContent" hidden>
 
-        <!-- SUMMARY (filled by JS from Supabase) -->
+        <!-- SUMMARY -->
         <section class="stat-grid" aria-label="Financial summary">
           <article class="stat-card">
             <p class="detail-label">Total Collections</p>
@@ -186,7 +177,6 @@
             <p class="detail-label">Completed Orders</p>
             <p class="stat-value" id="statCompleted">0</p>
           </article>
-
           <article class="stat-card">
             <p class="detail-label">Cancelled Orders</p>
             <p class="stat-value" id="statCancelled">0</p>
@@ -208,14 +198,12 @@
                 <option value="90">Last 90 days</option>
               </select>
             </div>
-            <!-- Chart rendered from page data. -->
             <div class="chart-wrap"><canvas id="trendChart"></canvas></div>
             <p class="empty-note" id="trendEmpty" hidden>No collections recorded in this period.</p>
           </article>
 
           <article class="information-section">
             <h2>Payment Status Overview</h2>
-            <!-- Chart rendered from page data. -->
             <div class="chart-wrap"><canvas id="statusChart"></canvas></div>
             <p class="empty-note" id="statusEmpty" hidden>No orders to display.</p>
           </article>
@@ -230,6 +218,7 @@
             </div>
             <a href="accountant-payments.html" class="btn-approve btn-link">Go to Payments</a>
           </div>
+
           <div class="table-wrap">
             <table class="data-table">
               <thead>
@@ -242,7 +231,6 @@
                   <th>Status</th>
                 </tr>
               </thead>
-              <!-- Dynamic recent body populated by page scripts. -->
               <tbody id="recentBody"></tbody>
             </table>
           </div>
@@ -253,12 +241,9 @@
     </main>
   </div>
 
-  <!-- Transient notifications inserted by page scripts. -->
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
-  <!-- Chart.js dependency for data visualizations. -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-  <!-- Page-specific behavior scripts. -->
   <script type="module" src="../../../js/accountant/dashboard.js"></script>
   <script type="module" src="../../../js/accountant/sidebar.js"></script>
   <script type="module" src="../../../js/accountant/table-cards.js"></script>

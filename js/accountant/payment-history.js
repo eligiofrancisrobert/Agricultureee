@@ -8,6 +8,8 @@ import {
     hasPermission
 } from "./main.js";
 
+import { initializeOnlineIndicator } from "../shared/online-status.js";
+
 const $ = id => document.getElementById(id);
 
 const PAGE_SIZE = 10;
@@ -460,6 +462,8 @@ async function init() {
         const context = await initAccountantPage();
 
         if (!context) return;
+
+        await initializeOnlineIndicator();
 
         if (!checkPaymentHistoryPermission()) return;
 

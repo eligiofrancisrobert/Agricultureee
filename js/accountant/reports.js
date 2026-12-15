@@ -6,6 +6,7 @@ import {
     formatDate,
     showToast
 } from "./main.js";
+import { initializeOnlineIndicator } from "../shared/online-status.js";
 
 /* ============================================================
    TANIKALA - ACCOUNTANT REPORTS
@@ -270,8 +271,8 @@ function injectStyles() {
 
 const data = {
     user: null,
-    farms: [],        // { id, name }
-    records: [],      // every sale joined with its in-scope items
+    farms: [],
+    records: [],
     buyers: new Map()
 };
 
@@ -409,7 +410,6 @@ async function loadAssignedFarms(user) {
 
     if (error) throw error;
 
-    /* Every id this accountant may be stored under. */
     const ownerIds = new Set([user.id]);
 
     const { data: staff, error: staffError } = await supabase
@@ -434,7 +434,6 @@ async function loadAssignedFarms(user) {
     const list = rows || [];
     const hasOwnerKey = list.some(row => OWNER_KEYS.some(key => key in row));
 
-    /* If an owner column exists, require a match. Otherwise rely on RLS. */
     const mine = (hasOwnerKey
         ? list.filter(row =>
             OWNER_KEYS.some(key => row[key] && ownerIds.has(row[key])))
@@ -482,7 +481,7 @@ async function loadItems(farmIds) {
                 .order("sale_item_id", { ascending: true })
         );
 
-        rows.forEach(row => items.set(row.sale_item_id, row)); // de-duplicated
+        rows.forEach(row => items.set(row.sale_item_id, row));
     }
 
     return [...items.values()];
@@ -533,7 +532,6 @@ async function loadBuyers(sales) {
             .in("user_id", ids);
 
         if (error) {
-            /* Secondary lookup: never block the reports. */
             console.warn("Unable to load buyer business names:", error.message);
             return;
         }
@@ -621,10 +619,6 @@ function getRange(filters) {
     }
 }
 
-/*
- * Scope records to the chosen farm (or all assigned farms) and prorate
- * the sale amounts to the in-scope share of the sale.
- */
 function scopeRecords(records, farmId) {
     const out = [];
 
@@ -658,7 +652,6 @@ function scopeRecords(records, farmId) {
 
 function filterRecords(filters, range) {
     return scopeRecords(data.records, filters.farm).filter(record => {
-        /* Refunded sales are not part of these reports. */
         if (isRefunded(record.sale)) return false;
 
         const created = toDate(record.sale.created_at);
@@ -693,7 +686,6 @@ function summarize(records) {
 
         if (isCancelled(sale)) s.cancelled++;
 
-        /* Cancelled unpaid orders are not orders, sales or collectible. */
         if (isCancelledUnpaid(sale)) return;
 
         s.orders++;
@@ -725,7 +717,6 @@ function summarize(records) {
 function buildProduceRows(records, metric) {
     const groups = new Map();
 
-    /* Only paid sales count as sold revenue. */
     records.filter(record => isPaid(record.sale)).forEach(record => {
         record.items.forEach(item => {
             const name = item.crop_name || "Unnamed produce";
@@ -829,7 +820,6 @@ function buildPaymentRows(records) {
     return [...groups.values()];
 }
 
-/* ---------- Time buckets for trend charts ---------- */
 function makeBuckets(records, range) {
     const dates = records.map(record => toDate(record.sale.created_at)).filter(Boolean);
 
@@ -924,7 +914,6 @@ const recordFarms = record =>
    REPORT DEFINITIONS
    ============================================================ */
 
-/** Build report datasets from the farm-scoped records and selected range. */
 function buildReports({ records, summary: s, range, metric }) {
     const produceRows = buildProduceRows(records, metric);
     const monthlyRows = buildMonthlyRows(records);
@@ -1074,10 +1063,9 @@ function buildReports({ records, summary: s, range, metric }) {
 }
 
 /* ============================================================
-   CHART BUILDERS  (each returns { hasData, config })
+   CHART BUILDERS
    ============================================================ */
 
-/* Fixed light palette used only when drawing charts for print / PDF. */
 const PRINT_PALETTE = {
     primary: "#c9532b",
     success: "#3f8f4a",
@@ -1390,9 +1378,6 @@ function monthlyChart({ monthlyRows }) {
 
 /* ============================================================
    PRINT CHARTS
-   Redraws every chart of a report off-screen with the light print
-   palette and returns PNG images. This works in dark mode and does
-   not depend on which report is currently open in the preview.
    ============================================================ */
 
 function captureChartImages(report) {
@@ -1409,7 +1394,6 @@ function captureChartImages(report) {
 
     document.body.append(host);
 
-    /* White background so the PNG is not transparent. */
     const whiteBackground = {
         id: "printBackground",
         beforeDraw(chart) {
@@ -1501,19 +1485,16 @@ function tableRows(report, { search = "", sort = report.sort } = {}) {
     return rows;
 }
 
-/* ---------- CSV ---------- */
 function csvCell(value) {
     if (value === null || value === undefined) return "";
 
     let text = String(value);
 
-    /* Neutralise spreadsheet formula injection for text cells. */
     if (typeof value === "string" && /^[=+\-@\t\r]/.test(text)) text = `'${text}`;
 
     return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
-/** Download the filtered report rows as a CSV file. */
 function downloadCsv(report) {
     const rows = tableRows(report);
 
@@ -1539,8 +1520,6 @@ function downloadCsv(report) {
     URL.revokeObjectURL(url);
 }
 
-/* ---------- Print ---------- */
-/** Open a print view with report data, active filters, and chart images. */
 function printReport(report, filterLines, chartImages) {
     const rows = tableRows(report);
 
@@ -1615,12 +1594,11 @@ function printReport(report, filterLines, chartImages) {
     win.document.close();
     win.focus();
 
-    /* Give the chart images time to decode before the print dialog opens. */
     setTimeout(() => win.print(), 700);
 }
 
 /* ============================================================
-   BUILDING BLOCKS  (same look as the farm manager reports)
+   BUILDING BLOCKS
    ============================================================ */
 
 const emptyNote = text => h("p", { class: "ar-empty" }, text);
@@ -1910,12 +1888,10 @@ function reportsPage() {
         `Generated: ${new Date().toLocaleString("en-PH")}`
     ];
 
-    /* Charts are redrawn with the light print palette, in any theme. */
     const doPrint = report => {
         printReport(report, filterLines(), captureChartImages(report));
     };
 
-    /* ----- Table inside the preview panel ----- */
     const drawTable = () => {
         const report = currentReport();
         if (!report || !view.holder) return;
@@ -2010,7 +1986,6 @@ function reportsPage() {
         );
     };
 
-    /* ----- Charts inside the preview panel ----- */
     const drawCharts = (report, slots) => {
         destroyCharts();
         chartDefaults();
@@ -2028,7 +2003,6 @@ function reportsPage() {
         });
     };
 
-    /* ----- Preview panel ----- */
     const show = (report, scroll = false) => {
         currentId = report.id;
         view.page = 1;
@@ -2141,7 +2115,6 @@ function reportsPage() {
         if (scroll) preview.scrollIntoView({ behavior: "smooth", block: "start" });
     };
 
-    /* ----- Rebuild everything from the current filters ----- */
     const build = () => {
         range = getRange(filters);
 
@@ -2172,7 +2145,6 @@ function reportsPage() {
 
     const bar = filterBar(filters, build);
 
-    /* Redraw charts when the light/dark theme changes. */
     themeObserver?.disconnect();
     themeObserver = new MutationObserver(() => {
         const report = currentReport();
@@ -2239,7 +2211,10 @@ async function load(root) {
     }
 }
 
-/** Authenticate the accountant and initialize the reports page data and UI. */
+/* ============================================================
+   INITIALIZATION
+   ============================================================ */
+
 async function initializeReports() {
     const root =
         document.querySelector(".dashboard-content") ||
@@ -2252,6 +2227,8 @@ async function initializeReports() {
     try {
         const context = await initAccountantPage();
         if (!context) return;
+
+        await initializeOnlineIndicator();
 
         data.user = context.user;
 
@@ -2269,4 +2246,4 @@ async function initializeReports() {
     }
 }
 
-initializeReports();    
+initializeReports();

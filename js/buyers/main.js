@@ -1,4 +1,6 @@
+import { initializeOnlineIndicator } from "../shared/online-status.js";
 
+await initializeOnlineIndicator();
 import { supabase } from "../connection.js";
 
 /* ============================================================

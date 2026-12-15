@@ -92,6 +92,27 @@ async function show() {
     }
 }
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Verify the admin session, retrying a couple of times before giving up.
+ * A single failed check (e.g. during a token refresh after coming back from
+ * another page) no longer logs the admin out immediately.
+ */
+async function verifyAdmin(retries = 2) {
+    for (let attempt = 0; attempt <= retries; attempt++) {
+        try {
+            if (await requireAdmin()) return true;
+        } catch (err) {
+            console.warn('requireAdmin failed, retrying:', err);
+        }
+
+        if (attempt < retries) await sleep(600 * (attempt + 1));
+    }
+
+    return false;
+}
+
 async function boot() {
     if (checking) return;
 
@@ -99,8 +120,14 @@ async function boot() {
     authorized = false;
     html.classList.remove('admin-authorized');
 
-    const ok = await requireAdmin();
-    checking = false;
+    let ok = false;
+
+    try {
+        ok = await verifyAdmin();
+    } finally {
+        // Always release the lock, even if the check throws.
+        checking = false;
+    }
 
     if (!ok) {
         location.replace('../../login.html');

@@ -1,6 +1,9 @@
 
 import { supabase } from '../connection.js';
 import { h, pageHead } from '../admin/ui.js';
+import { initializeOnlineIndicator } from "../shared/online-status.js";
+
+await initializeOnlineIndicator();
 
 /* ==========================================================
    CONFIGURATION

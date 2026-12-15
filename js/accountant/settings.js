@@ -2,10 +2,19 @@
 import { supabase } from "../connection.js";
 import { h } from "../admin/ui.js";
 import { initAccountantPage, showToast } from "./main.js";
+import { initializeOnlineIndicator } from "../shared/online-status.js";
 
 const MIN_PASSWORD_LENGTH = 15;
 const OTP_LENGTH = 6;
 const OTP_COOLDOWN = 60;
+
+const PROFILE_BUCKET = "change-profile";
+const PROFILE_MAX_SIZE = 3 * 1024 * 1024;
+const PROFILE_ALLOWED_TYPES = [
+    "image/jpeg",
+    "image/png",
+    "image/webp"
+];
 
 /* ============================================================
    TANIKALA - ACCOUNTANT SETTINGS
@@ -102,7 +111,67 @@ const panelHeader = (title, subtitle, extra = "") =>
         extra
     );
 
-/* ---------- Authentication Audit ---------- */
+/* ============================================================
+   PROFILE PICTURE HELPERS
+   ============================================================ */
+
+function getProfileExtension(file) {
+    const extensions = {
+        "image/jpeg": "jpg",
+        "image/png": "png",
+        "image/webp": "webp"
+    };
+
+    return extensions[file.type] || null;
+}
+
+async function getProfileSignedUrl(path) {
+    if (!path) return null;
+
+    const { data, error } = await supabase.storage
+        .from(PROFILE_BUCKET)
+        .createSignedUrl(path, 3600);
+
+    if (error) {
+        console.error("Profile signed URL failed:", error);
+        return null;
+    }
+
+    return data?.signedUrl || null;
+}
+
+function setProfileAvatar(avatar, name, imageUrl) {
+    avatar.replaceChildren();
+
+    if (imageUrl) {
+        const image = h("img", {
+            src: imageUrl,
+            alt: "Account profile picture",
+            loading: "eager"
+        });
+
+        image.style.width = "100%";
+        image.style.height = "100%";
+        image.style.objectFit = "cover";
+        image.style.objectPosition = "center 20%";
+        image.style.borderRadius = "inherit";
+        image.style.display = "block";
+
+        image.addEventListener("error", () => {
+            avatar.replaceChildren(
+                document.createTextNode(initials(name))
+            );
+        });
+
+        avatar.append(image);
+    } else {
+        avatar.textContent = initials(name);
+    }
+}
+
+/* ============================================================
+   AUTHENTICATION AUDIT
+   ============================================================ */
 
 async function writeAccountantAuthAudit(action, newData = {}) {
     try {
@@ -176,7 +245,7 @@ async function writeAccountantAuthAudit(action, newData = {}) {
    PROFILE PANEL
    ============================================================ */
 
-function profilePanel(user, profile, account) {
+async function profilePanel(user, profile, account) {
     const name =
         user?.user_metadata?.full_name ||
         user?.user_metadata?.fullName ||
@@ -188,6 +257,419 @@ function profilePanel(user, profile, account) {
     const isActive = ["active", "approved"].includes(
         status.toLowerCase()
     );
+
+    const avatar = h(
+        "span",
+        {
+            class: "acc-profile-avatar",
+            role: "button",
+            tabindex: "0",
+            title: "Change profile picture",
+            "aria-label": "Change profile picture"
+        },
+        initials(name)
+    );
+
+    const avatarPath = user?.user_metadata?.avatar_path || "";
+
+    // IMPORTANT: let dahil papalitan ito pagkatapos mag-upload.
+    let initialSignedUrl = await getProfileSignedUrl(avatarPath);
+
+    // Top-right header avatar
+    const headerAvatar = document.getElementById("userInitial");
+
+    // Update both avatars on initial load
+    setProfileAvatar(avatar, name, initialSignedUrl);
+
+    if (headerAvatar) {
+        setProfileAvatar(headerAvatar, name, initialSignedUrl);
+    }
+
+    avatar.style.cursor = "pointer";
+
+    const fileInput = h("input", {
+        type: "file",
+        accept: PROFILE_ALLOWED_TYPES.join(","),
+        "aria-label": "Choose profile picture"
+    });
+
+    fileInput.hidden = true;
+
+    let previewUrl = null;
+    let selectedFile = null;
+    let uploading = false;
+
+    const modal = h("div", {
+        class: "acc-profile-modal",
+        role: "dialog",
+        "aria-modal": "true",
+        "aria-labelledby": "accProfileModalTitle"
+    });
+
+    modal.hidden = true;
+
+    const modalPreview = h(
+        "div",
+        { class: "acc-profile-modal-preview" },
+        initials(name)
+    );
+
+    const modalMessage = h("p", {
+        class: "acc-profile-modal-message",
+        "aria-live": "polite"
+    });
+
+    const chooseButton = h(
+        "button",
+        {
+            class: "acc-button acc-button-secondary",
+            type: "button"
+        },
+        "Choose image"
+    );
+
+    const cancelButton = h(
+        "button",
+        {
+            class: "acc-button acc-button-secondary",
+            type: "button"
+        },
+        "Cancel"
+    );
+
+    const saveButton = h(
+        "button",
+        {
+            class: "acc-button",
+            type: "button",
+            disabled: true
+        },
+        "Save picture"
+    );
+
+    /* ---------- Modal Helpers ---------- */
+
+    const clearPreview = () => {
+        if (previewUrl) {
+            URL.revokeObjectURL(previewUrl);
+            previewUrl = null;
+        }
+    };
+
+    const closeModal = () => {
+        if (uploading) return;
+
+        modal.hidden = true;
+        selectedFile = null;
+        fileInput.value = "";
+
+        clearPreview();
+
+        modalMessage.textContent = "";
+        saveButton.disabled = true;
+
+        setProfileAvatar(avatar, name, initialSignedUrl);
+    };
+
+    const openModal = () => {
+        modal.hidden = false;
+        selectedFile = null;
+        fileInput.value = "";
+        modalMessage.textContent = "";
+        saveButton.disabled = true;
+
+        clearPreview();
+
+        modalPreview.replaceChildren(
+            document.createTextNode(initials(name))
+        );
+
+        const currentImage = avatar.querySelector("img");
+
+        if (currentImage?.src) {
+            const image = document.createElement("img");
+            image.src = currentImage.src;
+            image.alt = "Current profile picture";
+            modalPreview.replaceChildren(image);
+        }
+
+        cancelButton.focus();
+    };
+
+    avatar.addEventListener("click", openModal);
+
+    avatar.addEventListener("keydown", event => {
+        if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            openModal();
+        }
+    });
+
+    chooseButton.addEventListener("click", () => {
+        if (!uploading) {
+            fileInput.click();
+        }
+    });
+
+    /* ---------- File Selection ---------- */
+
+    fileInput.addEventListener("change", () => {
+        const file = fileInput.files?.[0];
+
+        if (!file) return;
+
+        if (!PROFILE_ALLOWED_TYPES.includes(file.type)) {
+            showToast(
+                "Only JPG, PNG, and WEBP images are allowed.",
+                "error"
+            );
+
+            fileInput.value = "";
+            selectedFile = null;
+            saveButton.disabled = true;
+            return;
+        }
+
+        if (file.size > PROFILE_MAX_SIZE) {
+            showToast(
+                "Profile picture must not exceed 3 MB.",
+                "error"
+            );
+
+            fileInput.value = "";
+            selectedFile = null;
+            saveButton.disabled = true;
+            return;
+        }
+
+        clearPreview();
+
+        selectedFile = file;
+        previewUrl = URL.createObjectURL(file);
+
+        const image = document.createElement("img");
+        image.src = previewUrl;
+        image.alt = "New profile picture preview";
+
+        modalPreview.replaceChildren(image);
+
+        modalMessage.textContent = file.name;
+        saveButton.disabled = false;
+    });
+
+    cancelButton.addEventListener("click", closeModal);
+
+    modal.addEventListener("click", event => {
+        if (event.target === modal) {
+            closeModal();
+        }
+    });
+
+    document.addEventListener("keydown", event => {
+        if (event.key === "Escape" && !modal.hidden) {
+            closeModal();
+        }
+    });
+
+    /* ---------- Save Profile Picture ---------- */
+
+    saveButton.addEventListener("click", async () => {
+        if (!selectedFile || uploading) return;
+
+        const extension = getProfileExtension(selectedFile);
+
+        if (!extension) {
+            showToast("Unsupported image format.", "error");
+            return;
+        }
+
+        uploading = true;
+
+        chooseButton.disabled = true;
+        cancelButton.disabled = true;
+        saveButton.disabled = true;
+        saveButton.textContent = "Uploading...";
+
+        modalMessage.textContent = "Uploading your profile picture...";
+
+        let uploadedPath = null;
+        let metadataUpdated = false;
+
+        try {
+            const { data: currentUserResult, error: currentUserError } =
+                await supabase.auth.getUser();
+
+            if (currentUserError) throw currentUserError;
+
+            const currentUser = currentUserResult?.user;
+
+            if (!currentUser || currentUser.id !== user.id) {
+                throw new Error(
+                    "Authenticated account could not be verified."
+                );
+            }
+
+            const previousPath =
+                currentUser.user_metadata?.avatar_path || "";
+
+            const filePath =
+                `${user.id}/profile-${Date.now()}.${extension}`;
+
+            /* Upload new image */
+            const { error: uploadError } = await supabase.storage
+                .from(PROFILE_BUCKET)
+                .upload(filePath, selectedFile, {
+                    cacheControl: "3600",
+                    contentType: selectedFile.type,
+                    upsert: false
+                });
+
+            if (uploadError) throw uploadError;
+
+            uploadedPath = filePath;
+
+            /* Update Auth metadata */
+            const updatedMetadata = {
+                ...(currentUser.user_metadata || {}),
+                avatar_path: filePath
+            };
+
+            const { data: updateResult, error: updateError } =
+                await supabase.auth.updateUser({
+                    data: updatedMetadata
+                });
+
+            if (updateError) throw updateError;
+
+            if (!updateResult?.user) {
+                throw new Error(
+                    "Profile picture metadata could not be confirmed."
+                );
+            }
+
+            metadataUpdated = true;
+
+            /* Generate signed URL */
+            const signedUrl = await getProfileSignedUrl(filePath);
+
+            if (!signedUrl) {
+                throw new Error(
+                    "Picture saved, but its display URL could not be generated."
+                );
+            }
+
+            /*
+             * Update avatar immediately.
+             * The new image is now displayed without refreshing.
+             */
+            initialSignedUrl = signedUrl;
+
+            setProfileAvatar(avatar, name, signedUrl);
+
+            /* Remove old image only after successful update */
+            if (previousPath && previousPath !== filePath) {
+                const { error: removeError } = await supabase.storage
+                    .from(PROFILE_BUCKET)
+                    .remove([previousPath]);
+
+                if (removeError) {
+                    console.warn(
+                        "Previous profile picture could not be removed:",
+                        removeError
+                    );
+                }
+            }
+
+            /*
+             * SUCCESS:
+             * Close modal and clear preview after saving.
+             */
+            modal.hidden = true;
+
+            selectedFile = null;
+            fileInput.value = "";
+
+            clearPreview();
+
+            modalMessage.textContent = "";
+            saveButton.disabled = true;
+            saveButton.textContent = "Save picture";
+
+            showToast("Profile picture updated successfully.");
+
+        } catch (error) {
+            console.error("Profile picture upload failed:", error);
+
+            if (uploadedPath && !metadataUpdated) {
+                const { error: cleanupError } = await supabase.storage
+                    .from(PROFILE_BUCKET)
+                    .remove([uploadedPath]);
+
+                if (cleanupError) {
+                    console.warn(
+                        "Uploaded profile cleanup failed:",
+                        cleanupError
+                    );
+                }
+            }
+
+            modalMessage.textContent =
+                error?.message || "Unable to update profile picture.";
+
+            showToast(
+                error?.message || "Could not upload profile picture.",
+                "error"
+            );
+
+        } finally {
+            uploading = false;
+
+            chooseButton.disabled = false;
+            cancelButton.disabled = false;
+
+            if (!modal.hidden) {
+                saveButton.disabled = !selectedFile;
+                saveButton.textContent = "Save picture";
+            }
+        }
+    });
+
+    /* ---------- Modal Content ---------- */
+
+    modal.append(
+        h(
+            "div",
+            { class: "acc-profile-modal-content" },
+
+            h(
+                "h3",
+                { id: "accProfileModalTitle" },
+                "Change profile picture"
+            ),
+
+            h(
+                "p",
+                {},
+                "Choose a JPG, PNG, or WEBP image (maximum 3 MB)."
+            ),
+
+            modalPreview,
+            fileInput,
+            modalMessage,
+
+            h(
+                "div",
+                { class: "acc-profile-modal-actions" },
+                chooseButton,
+                cancelButton,
+                saveButton
+            )
+        )
+    );
+
+    document.body.append(modal);
+
+    /* ---------- Copy Email ---------- */
 
     const copyEmail = account.email
         ? h(
@@ -223,7 +705,7 @@ function profilePanel(user, profile, account) {
             "div",
             { class: "acc-profile-head" },
 
-            h("span", { class: "acc-profile-avatar" }, initials(name)),
+            avatar,
 
             h(
                 "div",
@@ -291,6 +773,7 @@ function appearancePanel() {
             h(
                 "li",
                 {},
+
                 h(
                     "div",
                     {},
@@ -301,6 +784,7 @@ function appearancePanel() {
                         "Use a darker theme that is easier on the eyes."
                     )
                 ),
+
                 h(
                     "label",
                     { class: "acc-switch" },
@@ -558,7 +1042,6 @@ function securityPanel(email, userId) {
 
         if (error) throw error;
 
-        // Password change succeeds independently of audit logging.
         const auditResult = await recordPasswordChange();
 
         return {
@@ -857,12 +1340,18 @@ export async function render(root, ctx) {
 
     const account = loadAccount(ctx.user);
 
+    const profile = await profilePanel(
+        ctx.user,
+        ctx.profile,
+        account
+    );
+
     holder.replaceChildren(
         h(
             "div",
             { class: "acc-settings-grid" },
 
-            profilePanel(ctx.user, ctx.profile, account),
+            profile,
 
             h(
                 "div",
@@ -894,6 +1383,8 @@ async function initializeSettings() {
 
         if (!context) return;
 
+        await initializeOnlineIndicator();
+
         await render(root, context);
 
     } catch (error) {
@@ -919,4 +1410,4 @@ async function initializeSettings() {
 
 initializeSettings();
 
-export function cleanup() {}
+export function cleanup() { }

@@ -1,4 +1,5 @@
 import { supabase } from '../connection.js';
+import { initializeOnlineIndicator } from '../shared/online-status.js';
 
 const $ = (selector) => document.querySelector(selector);
 
@@ -699,6 +700,9 @@ async function loadPageData() {
 
     try {
         await loadAccountantContext();
+
+        await initializeOnlineIndicator();
+
         await loadAvailableProduce();
         await loadPriceRecords();
 

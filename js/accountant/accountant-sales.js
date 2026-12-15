@@ -1,4 +1,5 @@
 import { supabase } from '../connection.js';
+import { initializeOnlineIndicator } from '../shared/online-status.js';
 import {
     initAccountantPage,
     hasPermission
@@ -1288,6 +1289,8 @@ async function initAccountantSales() {
         const context = await initAccountantPage();
 
         if (!context) return;
+
+        await initializeOnlineIndicator();
 
         if (!checkSalesPermission()) return;
 
