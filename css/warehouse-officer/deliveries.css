@@ -1157,6 +1157,127 @@ select.delivery-filter option {
     outline-color: var(--error);
 }
 
+/* ============================================================
+   DELIVERIES - ARRIVED EARLY + DELAYED CONFIRM
+   APPEND THIS AT THE END of your existing deliveries.css
+   (after the "THEME TRANSITION" / "RESPONSIVE" blocks is fine,
+   so the mobile rules below win).
+   Uses the same tokens and button language as the original file:
+   secondary button = View Details / Cancel shipment,
+   primary = Confirm Shipment, success = Payment Received.
+   Do NOT use the earlier deliveries-dialog.css with this file;
+   your original .delivery-confirm-* rules already cover the dialog.
+   ============================================================ */
+
+/* ---------- Countdown inside the payment box ---------- */
+.delivery-countdown {
+    display: inline-flex;
+    flex-direction: column;
+    align-self: flex-start;
+    gap: 2px;
+    margin: 6px 0;
+    padding: var(--space-xs, 8px) var(--space-sm, 12px);
+    border: 1px solid var(--border);
+    border-radius: var(--radius, 10px);
+    background-color: var(--surface-card);
+}
+
+.delivery-countdown span {
+    color: var(--secondary-text);
+    font-size: var(--fs-xs, 0.8rem);
+    font-weight: 600;
+    letter-spacing: 0.045em;
+    text-transform: uppercase;
+}
+
+.delivery-countdown strong,
+[data-delivery-countdown] {
+    color: var(--primary-color);
+    font-family: "Outfit", sans-serif;
+    font-size: var(--fs-lg, 1.1rem);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums; /* digits don't jump every second */
+}
+
+/* ---------- Arrived Early button (secondary, same as View Details) ---------- */
+.delivery-arrived-early-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    gap: var(--space-xs, 8px);
+    padding: var(--space-sm, 12px) var(--space-md, 20px);
+    border: 1px solid var(--primary-color);
+    border-radius: var(--radius, 10px);
+    background-color: var(--surface-card);
+    color: var(--primary-color);
+    font-family: inherit;
+    font-size: var(--fs-md, 0.95rem);
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 0.3s ease, border-color 0.3s ease, color 0.3s ease, transform 0.2s ease;
+}
+
+.delivery-arrived-early-button:hover:not(:disabled) {
+    border-color: var(--primary-color);
+    background-color: var(--primary-color);
+    color: #FFFFFF;
+}
+
+.delivery-arrived-early-button:active:not(:disabled) {
+    transform: scale(0.98);
+}
+
+.delivery-arrived-early-button:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.delivery-arrived-early-button:focus-visible {
+    outline: 2px solid var(--primary-color);
+    outline-offset: 2px;
+}
+
+/* ---------- Confirm dialog: disabled during the 3-second wait ---------- */
+.delivery-confirm-actions button:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+    transform: none;
+    font-variant-numeric: tabular-nums; /* "Yes, Arrived (3)" doesn't resize */
+}
+
+/* Cancel the hover effects while disabled (they come from the original rules) */
+.delivery-confirm-actions button:disabled:hover {
+    border-color: var(--border);
+    background-color: var(--surface-card);
+}
+
+.delivery-confirm-actions .is-primary:disabled:hover {
+    border-color: var(--primary-color);
+    background-color: var(--primary-color);
+    color: #FFFFFF;
+}
+
+.delivery-confirm-actions .is-danger:disabled:hover {
+    border-color: var(--error);
+    background-color: var(--error);
+    color: #FFFFFF;
+    filter: none;
+}
+
+/* ---------- Mobile ---------- */
+@media (max-width: 600px) {
+    .delivery-arrived-early-button { width: 100%; }
+
+    .delivery-countdown { align-self: stretch; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .delivery-arrived-early-button { transition: none !important; }
+}
+
 @keyframes delivery-confirm-fade {
     from { opacity: 0; }
     to   { opacity: 1; }

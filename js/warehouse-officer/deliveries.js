@@ -1,3 +1,4 @@
+
 import { supabase } from '../connection.js';
 
 const RPC_GET = 'warehouse_officer_get_deliveries';
@@ -14,7 +15,8 @@ const state = {
     error: null,
     search: '',
     status: 'all',
-    payment: 'all'
+    payment: 'all',
+    arrivedEarly: new Set()
 };
 
 let rootElement = null;
@@ -23,15 +25,18 @@ let realtimeReloadTimer = null;
 let realtimeReloadQueued = false;
 let deliveryCountdownInterval = null;
 let confirmResolve = null;
+let confirmDelayInterval = null;
 
 /* =========================================================
-   CUSTOM CONFIRM DIALOG (replaces window.confirm)
-   Styles live in deliveries.css (.delivery-confirm-*).
-   The dialog is appended to document.body, so renderPage()
-   re-rendering rootElement never removes it.
+   CUSTOM CONFIRM DIALOG
    ========================================================= */
 
 function closeConfirm(result = false) {
+    if (confirmDelayInterval) {
+        clearInterval(confirmDelayInterval);
+        confirmDelayInterval = null;
+    }
+
     document.getElementById('deliveryConfirmOverlay')?.remove();
     document.removeEventListener('keydown', onConfirmKey, true);
 
@@ -50,12 +55,12 @@ function onConfirmKey(event) {
     }
 }
 
-/** Show a confirmation dialog. Resolves true (confirm) or false (cancel). */
 function showConfirm(message, {
     title = 'Please confirm',
     confirmText = 'Confirm',
     cancelText = 'Cancel',
-    danger = false
+    danger = false,
+    confirmDelaySeconds = 0
 } = {}) {
     closeConfirm(false);
 
@@ -87,7 +92,33 @@ function showConfirm(message, {
     okBtn.type = 'button';
     okBtn.className = danger ? 'is-danger' : 'is-primary';
     okBtn.textContent = confirmText;
-    okBtn.addEventListener('click', () => closeConfirm(true));
+    okBtn.addEventListener('click', () => {
+        if (okBtn.disabled) return;
+        closeConfirm(true);
+    });
+
+    if (confirmDelaySeconds > 0) {
+        let secondsLeft = Math.ceil(confirmDelaySeconds);
+
+        okBtn.disabled = true;
+        okBtn.textContent = `${confirmText} (${secondsLeft})`;
+
+        confirmDelayInterval = setInterval(() => {
+            secondsLeft -= 1;
+
+            if (secondsLeft <= 0) {
+                clearInterval(confirmDelayInterval);
+                confirmDelayInterval = null;
+
+                okBtn.disabled = false;
+                okBtn.textContent = confirmText;
+                okBtn.focus();
+                return;
+            }
+
+            okBtn.textContent = `${confirmText} (${secondsLeft})`;
+        }, 1000);
+    }
 
     actions.append(cancelBtn, okBtn);
     dialog.append(heading, body, actions);
@@ -98,7 +129,7 @@ function showConfirm(message, {
 
     return new Promise(resolve => {
         confirmResolve = resolve;
-        okBtn.focus();
+        (okBtn.disabled ? cancelBtn : okBtn).focus();
     });
 }
 
@@ -106,7 +137,6 @@ function showConfirm(message, {
    REALTIME
    ========================================================= */
 
-/** Subscribe to warehouse sale changes and schedule an order refresh. */
 function subscribeToOrderChanges() {
     if (realtimeChannel) {
         supabase.removeChannel(realtimeChannel);
@@ -244,6 +274,14 @@ function hasDeliveryTimeArrived(order) {
         Number.isFinite(expectedTime) &&
         Date.now() >= expectedTime
     );
+}
+
+function isArrivedEarly(order) {
+    return Boolean(order?.sale_id) && state.arrivedEarly.has(order.sale_id);
+}
+
+function isDeliveryReady(order) {
+    return hasDeliveryTimeArrived(order) || isArrivedEarly(order);
 }
 
 function getDeliveryRemainingTime(order) {
@@ -511,11 +549,10 @@ function canConfirmCashPayment(order) {
         order?.sale_status === 'shipped' &&
         String(order?.payment_status || '').toLowerCase() === 'unpaid' &&
         Number(order?.total_amount) > 0 &&
-        hasDeliveryTimeArrived(order)
+        isDeliveryReady(order)
     );
 }
 
-/** Build the cash-payment confirmation section for eligible deliveries. */
 function renderCashPaymentConfirmation(order) {
     if (order?.sale_status !== 'shipped') return '';
 
@@ -553,7 +590,7 @@ function renderCashPaymentConfirmation(order) {
         `;
     }
 
-    if (!hasDeliveryTimeArrived(order)) {
+    if (!isDeliveryReady(order)) {
         return `
             <div class="delivery-cash-payment-box">
                 <div class="delivery-cash-payment-info">
@@ -562,7 +599,8 @@ function renderCashPaymentConfirmation(order) {
 
                     <p>
                         Payment confirmation will become available
-                        when the scheduled delivery time is reached.
+                        when the scheduled delivery time is reached,
+                        or when you mark the order as arrived early.
                     </p>
 
                     <div class="delivery-countdown">
@@ -577,18 +615,32 @@ function renderCashPaymentConfirmation(order) {
                         <strong>${dateTime(order.expected_delivery_at)}</strong>
                     </p>
                 </div>
+
+                <button
+                    type="button"
+                    class="delivery-arrived-early-button"
+                    data-action="arrived-early"
+                    data-order-id="${escapeHTML(order.sale_id)}"
+                    ${state.updating ? 'disabled' : ''}
+                >
+                    📍 Arrived Early
+                </button>
             </div>
         `;
     }
+
+    const early = isArrivedEarly(order) && !hasDeliveryTimeArrived(order);
 
     return `
         <div class="delivery-cash-payment-box">
             <div class="delivery-cash-payment-info">
                 <span class="delivery-info-label">Payment</span>
-                <h4>Expected Delivery Time Reached</h4>
+                <h4>${early ? 'Order Arrived Early' : 'Expected Delivery Time Reached'}</h4>
 
                 <p>
-                    The scheduled delivery date and time has been reached.
+                    ${early
+            ? 'The order was marked as arrived before the scheduled time. The countdown has been stopped.'
+            : 'The scheduled delivery date and time has been reached.'}
                     Confirm only after receiving the full payment.
                 </p>
 
@@ -1045,15 +1097,22 @@ function renderPage() {
     `;
 
     bindPageEvents();
-
-    // IMPORTANT: Start the live countdown whenever the page/modal is rendered.
-    // This allows the Payment Received button to appear automatically.
     startDeliveryCountdown();
 }
 
 /* =========================================================
    PAGE EVENTS
    ========================================================= */
+
+function bindPaymentBoxEvents() {
+    rootElement
+        ?.querySelector('[data-action="arrived-early"]')
+        ?.addEventListener('click', handleArrivedEarly);
+
+    rootElement
+        ?.querySelector('[data-action="confirm-cash-payment"]')
+        ?.addEventListener('click', handleCashPaymentConfirmation);
+}
 
 function bindPageEvents() {
     const searchInput = rootElement.querySelector('#deliverySearch');
@@ -1114,8 +1173,7 @@ function bindPageEvents() {
     rootElement.querySelector('#deliveryStatusSelect')
         ?.addEventListener('change', handleStatusChange);
 
-    rootElement.querySelector('[data-action="confirm-cash-payment"]')
-        ?.addEventListener('click', handleCashPaymentConfirmation);
+    bindPaymentBoxEvents();
 
     rootElement.querySelectorAll('[data-action="close-shipment-button"]')
         .forEach(button => {
@@ -1137,29 +1195,55 @@ function bindPageEvents() {
    LIVE DELIVERY COUNTDOWN
    ========================================================= */
 
+function refreshPaymentBox() {
+    const order = state.selectedOrder;
+    const paymentBox = rootElement?.querySelector('.delivery-cash-payment-box');
+
+    if (!order || !paymentBox) return;
+
+    paymentBox.outerHTML = renderCashPaymentConfirmation(order);
+    bindPaymentBoxEvents();
+}
+
+function shouldRunCountdown() {
+    const order = state.selectedOrder;
+
+    if (!order || order.sale_status !== 'shipped') return false;
+
+    if (String(order.payment_status || '').toLowerCase() !== 'unpaid') return false;
+
+    if (getDeliveryRemainingTime(order) === null) return false;
+
+    return !isDeliveryReady(order);
+}
+
 function startDeliveryCountdown() {
     stopDeliveryCountdown();
+
+    if (!shouldRunCountdown()) return;
 
     deliveryCountdownInterval = setInterval(() => {
         const order = state.selectedOrder;
 
-        if (!order || order.sale_status !== 'shipped') return;
+        if (!shouldRunCountdown()) {
+            stopDeliveryCountdown();
 
-        const paymentBox = rootElement?.querySelector(
-            '.delivery-cash-payment-box'
+            if (order?.sale_status === 'shipped') {
+                refreshPaymentBox();
+            }
+
+            return;
+        }
+
+        const countdownElement = rootElement?.querySelector(
+            '[data-delivery-countdown]'
         );
 
-        if (!paymentBox) return;
+        const remaining = getDeliveryRemainingTime(order);
 
-        // Re-render the payment panel every second.
-        // Once expected_delivery_at is reached, the button appears.
-        paymentBox.outerHTML = renderCashPaymentConfirmation(order);
-
-        // Rebind the button after replacing the payment panel.
-        rootElement
-            ?.querySelector('[data-action="confirm-cash-payment"]')
-            ?.addEventListener('click', handleCashPaymentConfirmation);
-
+        if (countdownElement && remaining !== null) {
+            countdownElement.textContent = formatDeliveryCountdown(remaining);
+        }
     }, 1000);
 }
 
@@ -1168,6 +1252,45 @@ function stopDeliveryCountdown() {
         clearInterval(deliveryCountdownInterval);
         deliveryCountdownInterval = null;
     }
+}
+
+/* =========================================================
+   ARRIVED EARLY
+   ========================================================= */
+
+async function handleArrivedEarly(event) {
+    if (state.updating) return;
+
+    const saleId = event.currentTarget.dataset.orderId;
+
+    const order = state.orders.find(item => item.sale_id === saleId);
+
+    if (
+        !order ||
+        order.sale_status !== 'shipped' ||
+        getDeliveryRemainingTime(order) === null
+    ) {
+        return;
+    }
+
+    const confirmed = await showConfirm(
+        'Mark this delivery as arrived before the expected time?\n\n' +
+        `Order: #${order.sale_id.slice(0, 8).toUpperCase()}\n` +
+        `Buyer: ${getBuyerDisplay(order)}\n\n` +
+        'The countdown will stop and you can confirm the payment.',
+        {
+            title: 'Arrived early',
+            confirmText: 'Yes, Arrived',
+            confirmDelaySeconds: 3
+        }
+    );
+
+    if (!confirmed) return;
+
+    state.arrivedEarly.add(saleId);
+
+    stopDeliveryCountdown();
+    renderPage();
 }
 
 /* =========================================================
@@ -1196,7 +1319,6 @@ function closeShipmentModal() {
    CONFIRM PAYMENT
    ========================================================= */
 
-/** Confirm cash payment through the warehouse payment RPC. */
 async function handleCashPaymentConfirmation(event) {
     if (state.updating) return;
 
@@ -1214,10 +1336,13 @@ async function handleCashPaymentConfirmation(event) {
         return;
     }
 
+    const arrivedEarly = isArrivedEarly(order) && !hasDeliveryTimeArrived(order);
+
     const confirmed = await showConfirm(
         `Confirm that the full payment of ${money(order.total_amount)} has been received?\n\n` +
         `Order: #${order.sale_id.slice(0, 8).toUpperCase()}\n` +
         `Buyer: ${getBuyerDisplay(order)}\n\n` +
+        `${arrivedEarly ? 'This delivery was marked as arrived early.\n\n' : ''}` +
         `This will mark the payment as PAID and the order as DELIVERED.\n` +
         `Partial payment is not allowed.`,
         {
@@ -1237,9 +1362,11 @@ async function handleCashPaymentConfirmation(event) {
         const { data, error } = await supabase.rpc(
             RPC_CONFIRM_CASH_PAYMENT,
             {
-                p_sale_id: saleId
+                p_sale_id: saleId,
+                p_arrived_early: arrivedEarly
             }
         );
+
         console.log('[Payment Confirmation] RPC data:', data);
         console.log('[Payment Confirmation] RPC error:', error);
 
@@ -1255,6 +1382,8 @@ async function handleCashPaymentConfirmation(event) {
             '[Deliveries] Payment confirmed:',
             saleId
         );
+
+        state.arrivedEarly.delete(saleId);
 
         await loadOrders();
 
@@ -1295,7 +1424,6 @@ async function handleCashPaymentConfirmation(event) {
    UPDATE ORDER STATUS
    ========================================================= */
 
-/** Advance an order to the selected permitted delivery status. */
 async function handleStatusChange(event) {
     const select = event.currentTarget;
     const saleId = select.dataset.orderId;
@@ -1368,7 +1496,6 @@ async function handleStatusChange(event) {
    SHIPMENT SCHEDULE SUBMISSION
    ========================================================= */
 
-/** Validate and submit the delivery schedule for the selected order. */
 async function handleShipmentScheduleSubmit(event) {
     event.preventDefault();
 
@@ -1385,7 +1512,6 @@ async function handleShipmentScheduleSubmit(event) {
         return;
     }
 
-    // Interpret the selected date/time in the Warehouse Officer's local timezone.
     const expectedDate = new Date(`${date}T${time}:00`);
 
     if (Number.isNaN(expectedDate.getTime())) {
@@ -1423,7 +1549,6 @@ async function handleShipmentScheduleSubmit(event) {
    SUPABASE ORDER STATUS UPDATE
    ========================================================= */
 
-/** Persist a sale-status transition and refresh its current order state. */
 async function updateOrderStatus(
     saleId,
     newStatus,
@@ -1461,6 +1586,10 @@ async function updateOrderStatus(
 
         state.shipmentSchedule = null;
 
+        if (newStatus === 'shipped') {
+            state.arrivedEarly.delete(saleId);
+        }
+
         await loadOrders();
 
         const updatedOrder = state.orders.find(
@@ -1494,7 +1623,6 @@ async function updateOrderStatus(
    LOAD ORDERS
    ========================================================= */
 
-/** Fetch warehouse deliveries and refresh the list, optionally without a loader. */
 async function loadOrders({ silent = false } = {}) {
     if (state.loading) {
         realtimeReloadQueued = true;
@@ -1522,21 +1650,28 @@ async function loadOrders({ silent = false } = {}) {
             ? data.orders
             : [];
 
-        // Keep the currently opened order synchronized with the latest RPC result.
         if (selectedId) {
             state.selectedOrder = state.orders.find(
                 order => order.sale_id === selectedId
             ) || null;
         }
 
-        // Diagnostic: confirms the RPC includes the expected delivery timestamp.
+        state.arrivedEarly.forEach(id => {
+            const order = state.orders.find(item => item.sale_id === id);
+
+            if (!order || order.sale_status !== 'shipped') {
+                state.arrivedEarly.delete(id);
+            }
+        });
+
         console.table(state.orders.map(order => ({
             sale_id: order.sale_id,
             sale_status: order.sale_status,
             payment_status: order.payment_status,
             expected_delivery_at: order.expected_delivery_at,
             current_time: new Date().toISOString(),
-            arrival_reached: hasDeliveryTimeArrived(order)
+            arrival_reached: hasDeliveryTimeArrived(order),
+            arrived_early: isArrivedEarly(order)
         })));
 
         applyFilters();
@@ -1568,7 +1703,6 @@ async function loadOrders({ silent = false } = {}) {
    MODULE INITIALIZATION
    ========================================================= */
 
-/** Render delivery controls, load orders, and subscribe to order changes. */
 export async function render(root, ctx = {}) {
     rootElement = root;
 
@@ -1583,6 +1717,7 @@ export async function render(root, ctx = {}) {
     state.error = null;
     state.shipmentSchedule = null;
     state.selectedOrder = null;
+    state.arrivedEarly.clear();
 
     applyFilters();
 
@@ -1604,6 +1739,7 @@ export function cleanup() {
 
     stopDeliveryCountdown();
     closeConfirm(false);
+    state.arrivedEarly.clear();
 
     if (realtimeChannel) {
         supabase.removeChannel(realtimeChannel);

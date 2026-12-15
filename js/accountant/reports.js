@@ -24,11 +24,13 @@ import {
    Rules:
    - Revenue = paid transactions only (amount_paid, fallback total_amount).
    - Cancelled + unpaid orders are not orders / not collectible / not revenue.
-   - Refunded transactions are tracked separately, never in collections.
+   - Refunded sales are left out of every report, chart and filter.
    - Order status is separate from payment status.
    - Date filters use the order date (created_at).
    - Sale amounts are prorated to the farm(s) in scope, so an accountant
      never sees another farm's share of a mixed sale.
+   - Print / PDF always includes the charts. They are redrawn off-screen
+     with a light palette, so dark mode never hides or blackens them.
 
    The page content is built inside .dashboard-content, and the styles
    are injected by this file, so no HTML or CSS changes are needed.
@@ -238,7 +240,7 @@ function injectStyles() {
         color: var(--warning, #d97706);
         background: color-mix(in srgb, var(--warning, #d97706) 18%, transparent);
     }
-    .ar-badge--refunded, .ar-badge--cancelled {
+    .ar-badge--cancelled {
         color: var(--error, #dc2626);
         background: color-mix(in srgb, var(--error, #dc2626) 16%, transparent);
     }
@@ -656,6 +658,9 @@ function scopeRecords(records, farmId) {
 
 function filterRecords(filters, range) {
     return scopeRecords(data.records, filters.farm).filter(record => {
+        /* Refunded sales are not part of these reports. */
+        if (isRefunded(record.sale)) return false;
+
         const created = toDate(record.sale.created_at);
 
         if (range.start && (!created || created < range.start)) return false;
@@ -673,11 +678,9 @@ function summarize(records) {
         orders: 0,
         paid: 0,
         unpaid: 0,
-        refunded: 0,
         cash: 0,
         epay: 0,
         unpaidAmount: 0,
-        refundedAmount: 0,
         deliveries: 0,
         delivered: 0,
         pending: 0,
@@ -701,9 +704,6 @@ function summarize(records) {
 
             if (sale.payment_type === "cash") s.cash += record.collected;
             else if (sale.payment_type === "e-payment") s.epay += record.collected;
-        } else if (isRefunded(sale)) {
-            s.refunded++;
-            s.refundedAmount += record.collected;
         } else if (isUnpaid(sale)) {
             s.unpaid++;
             s.unpaidAmount += record.total;
@@ -775,8 +775,7 @@ function buildMonthlyRows(records) {
                 }),
                 revenue: 0,
                 orders: 0,
-                paid: 0,
-                refunded: 0
+                paid: 0
             });
         }
 
@@ -786,8 +785,6 @@ function buildMonthlyRows(records) {
         if (isPaid(sale)) {
             row.paid++;
             row.revenue += record.collected;
-        } else if (isRefunded(sale)) {
-            row.refunded++;
         }
     });
 
@@ -810,7 +807,7 @@ function buildPaymentRows(records) {
         const sale = record.sale;
         if (isCancelledUnpaid(sale)) return;
 
-        const status = ["paid", "unpaid", "refunded"].includes(sale.payment_status)
+        const status = ["paid", "unpaid"].includes(sale.payment_status)
             ? sale.payment_status
             : null;
 
@@ -959,7 +956,6 @@ function buildReports({ records, summary: s, range, metric }) {
                 ["Orders", s.orders],
                 ["Paid", s.paid],
                 ["Unpaid", s.unpaid],
-                ["Refunded", s.refunded],
                 ["Cash", formatPeso(s.cash)],
                 ["E-payment", formatPeso(s.epay)]
             ],
@@ -1024,7 +1020,7 @@ function buildReports({ records, summary: s, range, metric }) {
         {
             id: "monthly-sales",
             title: "Monthly Sales Report",
-            description: "Revenue, orders, paid and refunded transactions per month.",
+            description: "Revenue, orders and paid transactions per month.",
             iconPaths: ICON.calendar,
             color: "#8b5cf6",
             sort: { key: "month", dir: "desc" },
@@ -1033,7 +1029,6 @@ function buildReports({ records, summary: s, range, metric }) {
                 col.money("revenue", "Sales Revenue", r => r.revenue),
                 col.num("orders", "Orders", r => r.orders),
                 col.num("paid", "Paid Transactions", r => r.paid),
-                col.num("refunded", "Refunded Transactions", r => r.refunded),
                 {
                     ...col.num("change", "vs Previous Month", r => r.change),
                     fmt: value => value === null || value === undefined
@@ -1046,15 +1041,14 @@ function buildReports({ records, summary: s, range, metric }) {
             summary: [
                 ["Months", monthlyRows.length],
                 ["Revenue", formatPeso(s.revenue)],
-                ["Orders", s.orders],
-                ["Refunded", s.refunded]
+                ["Orders", s.orders]
             ],
             charts: [{ title: "Sales comparison across months", build: () => monthlyChart(ctx) }]
         },
         {
             id: "payment-report",
             title: "Payment Report",
-            description: "Cash vs e-payment collections and paid, unpaid and refunded transactions.",
+            description: "Cash vs e-payment collections and paid and unpaid transactions.",
             iconPaths: ICON.wallet,
             color: "var(--error, #dc2626)",
             sort: { key: "type", dir: "asc" },
@@ -1069,8 +1063,7 @@ function buildReports({ records, summary: s, range, metric }) {
                 ["Cash", formatPeso(s.cash)],
                 ["E-payment", formatPeso(s.epay)],
                 ["Paid", s.paid],
-                ["Unpaid", `${s.unpaid} (${formatPeso(s.unpaidAmount)})`],
-                ["Refunded", `${s.refunded} (${formatPeso(s.refundedAmount)})`]
+                ["Unpaid", `${s.unpaid} (${formatPeso(s.unpaidAmount)})`]
             ],
             charts: [
                 { title: "Collections by payment type", build: () => paymentTypeChart(ctx) },
@@ -1084,14 +1077,29 @@ function buildReports({ records, summary: s, range, metric }) {
    CHART BUILDERS  (each returns { hasData, config })
    ============================================================ */
 
+/* Fixed light palette used only when drawing charts for print / PDF. */
+const PRINT_PALETTE = {
+    primary: "#c9532b",
+    success: "#3f8f4a",
+    warning: "#d98e04",
+    danger: "#c53030",
+    muted: "#555555",
+    border: "#dddddd",
+    card: "#ffffff"
+};
+
+let forcedPalette = null;
+
 function chartDefaults() {
     if (!window.Chart) return;
 
     window.Chart.defaults.font.family = "'Poppins', system-ui, sans-serif";
-    window.Chart.defaults.color = cssVar("--secondary-text", "#6b7280");
+    window.Chart.defaults.color = forcedPalette
+        ? forcedPalette.muted
+        : cssVar("--secondary-text", "#6b7280");
 }
 
-const palette = () => ({
+const palette = () => forcedPalette || ({
     primary: cssVar("--primary-color", "#2f7d32"),
     success: cssVar("--success", "#16a34a"),
     warning: cssVar("--warning", "#d97706"),
@@ -1288,9 +1296,9 @@ function paymentStatusChart({ s }) {
     const c = palette();
 
     return doughnut(
-        ["Paid", "Unpaid", "Refunded"],
-        [s.paid, s.unpaid, s.refunded],
-        [c.success, c.warning, c.danger],
+        ["Paid", "Unpaid"],
+        [s.paid, s.unpaid],
+        [c.success, c.warning],
         c
     );
 }
@@ -1365,11 +1373,7 @@ function monthlyChart({ monthlyRows }) {
                                 const row = monthlyRows[ctx.dataIndex];
 
                                 return row
-                                    ? [
-                                        `Orders: ${row.orders}`,
-                                        `Paid: ${row.paid}`,
-                                        `Refunded: ${row.refunded}`
-                                    ]
+                                    ? [`Orders: ${row.orders}`, `Paid: ${row.paid}`]
                                     : [];
                             }
                         }
@@ -1382,6 +1386,82 @@ function monthlyChart({ monthlyRows }) {
             }
         }
     };
+}
+
+/* ============================================================
+   PRINT CHARTS
+   Redraws every chart of a report off-screen with the light print
+   palette and returns PNG images. This works in dark mode and does
+   not depend on which report is currently open in the preview.
+   ============================================================ */
+
+function captureChartImages(report) {
+    if (!window.Chart) return [];
+
+    const images = [];
+
+    forcedPalette = PRINT_PALETTE;
+    chartDefaults();
+
+    const host = h("div", {
+        style: "position:fixed;left:-10000px;top:0;width:760px;pointer-events:none;"
+    });
+
+    document.body.append(host);
+
+    /* White background so the PNG is not transparent. */
+    const whiteBackground = {
+        id: "printBackground",
+        beforeDraw(chart) {
+            const { ctx, width, height } = chart;
+
+            ctx.save();
+            ctx.globalCompositeOperation = "destination-over";
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(0, 0, width, height);
+            ctx.restore();
+        }
+    };
+
+    try {
+        report.charts.forEach(definition => {
+            const { hasData, config } = definition.build();
+            if (!hasData) return;
+
+            const canvas = h("canvas", {});
+            const wrap = h(
+                "div",
+                { style: "position:relative;width:760px;height:340px;" },
+                canvas
+            );
+
+            host.append(wrap);
+
+            config.options = {
+                ...config.options,
+                animation: false,
+                devicePixelRatio: 2
+            };
+            config.plugins = [whiteBackground];
+
+            const chart = new window.Chart(canvas, config);
+
+            images.push({
+                title: definition.title,
+                src: chart.toBase64Image("image/png", 1)
+            });
+
+            chart.destroy();
+        });
+    } catch (error) {
+        console.error("Unable to draw print charts:", error);
+    } finally {
+        host.remove();
+        forcedPalette = null;
+        chartDefaults();
+    }
+
+    return images;
 }
 
 /* ============================================================
@@ -1460,7 +1540,7 @@ function downloadCsv(report) {
 }
 
 /* ---------- Print ---------- */
-/** Open a print view with report data, active filters, and chart snapshots. */
+/** Open a print view with report data, active filters, and chart images. */
 function printReport(report, filterLines, chartImages) {
     const rows = tableRows(report);
 
@@ -1480,15 +1560,24 @@ function printReport(report, filterLines, chartImages) {
         .join("");
 
     const charts = chartImages
-        .map(src => `<img class="chart" alt="" src="${src}">`)
+        .map(chart => `
+            <figure class="chart">
+                <figcaption>${escapeHtml(chart.title)}</figcaption>
+                <img alt="${escapeHtml(chart.title)}" src="${chart.src}">
+            </figure>`)
         .join("");
+
+    const chartClass = chartImages.length === 1 ? "charts one" : "charts";
 
     const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <title>Tanikala - ${escapeHtml(report.title)}</title>
 <style>
     * { box-sizing: border-box; }
-    body { font-family: 'Poppins', Arial, sans-serif; color: #111; margin: 24px; font-size: 12px; }
+    body {
+        font-family: 'Poppins', Arial, sans-serif; color: #111; margin: 24px; font-size: 12px;
+        -webkit-print-color-adjust: exact; print-color-adjust: exact;
+    }
     h1 { font-size: 20px; margin: 0 0 4px; }
     h2 { font-size: 14px; margin: 20px 0 8px; }
     .meta { margin-bottom: 12px; color: #444; }
@@ -1497,8 +1586,11 @@ function printReport(report, filterLines, chartImages) {
     th { background: #f0f0f0; }
     td.num, th.num { text-align: right; }
     tr { page-break-inside: avoid; }
-    .charts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
-    img.chart { width: 100%; max-height: 240px; object-fit: contain; }
+    .charts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
+    .charts.one { grid-template-columns: 1fr; }
+    figure.chart { margin: 0; page-break-inside: avoid; break-inside: avoid; }
+    figure.chart figcaption { font-weight: 600; margin-bottom: 4px; }
+    figure.chart img { display: block; width: 100%; height: auto; border: 1px solid #ddd; }
     @media print { body { margin: 0; } }
 </style></head>
 <body>
@@ -1506,7 +1598,7 @@ function printReport(report, filterLines, chartImages) {
     <div class="meta">${filterLines.map(escapeHtml).join("<br>")}</div>
     <h2>Summary</h2>
     <table><tbody>${summary}</tbody></table>
-    ${charts ? `<div class="charts">${charts}</div>` : ""}
+    ${charts ? `<h2>Charts</h2><div class="${chartClass}">${charts}</div>` : ""}
     <h2>Details</h2>
     <table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>
 </body></html>`;
@@ -1523,7 +1615,8 @@ function printReport(report, filterLines, chartImages) {
     win.document.close();
     win.focus();
 
-    setTimeout(() => win.print(), 400);
+    /* Give the chart images time to decode before the print dialog opens. */
+    setTimeout(() => win.print(), 700);
 }
 
 /* ============================================================
@@ -1578,13 +1671,6 @@ function statsRow(s) {
             sub: "Still collectible",
             color: "var(--warning, #d97706)",
             iconPaths: ICON.clock
-        }),
-        statCard({
-            label: "Refunded Orders",
-            value: s.refunded,
-            sub: "Not in collections",
-            color: "var(--error, #dc2626)",
-            iconPaths: ICON.receipt
         })
     );
 }
@@ -1697,8 +1783,7 @@ function filterBar(filters, onChange) {
     const status = select("Payment status", [
         ["", "All statuses"],
         ["paid", "Paid"],
-        ["unpaid", "Unpaid"],
-        ["refunded", "Refunded"]
+        ["unpaid", "Unpaid"]
     ]);
 
     const type = select("Payment type", [
@@ -1825,13 +1910,9 @@ function reportsPage() {
         `Generated: ${new Date().toLocaleString("en-PH")}`
     ];
 
+    /* Charts are redrawn with the light print palette, in any theme. */
     const doPrint = report => {
-        const light = document.documentElement.getAttribute("data-theme") !== "dark";
-        const images = report.id === currentId && light
-            ? charts.map(chart => chart.toBase64Image())
-            : [];
-
-        printReport(report, filterLines(), images);
+        printReport(report, filterLines(), captureChartImages(report));
     };
 
     /* ----- Table inside the preview panel ----- */
@@ -2188,4 +2269,4 @@ async function initializeReports() {
     }
 }
 
-initializeReports();
+initializeReports();    
