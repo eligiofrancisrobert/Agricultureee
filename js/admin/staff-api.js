@@ -218,27 +218,3 @@ export async function deleteStaff(id) {
         );
     }
 }
-
-/** Permanently remove a staff user through the delete-staff Edge Function. */
-export async function deleteStaffPermanently(id) {
-    const { data, error } = await supabase.functions.invoke('delete-staff', {
-        body: { staffId: id }
-    });
-
-    if (error) {
-        let body = null;
-
-        try {
-            body = await error.context.json();
-        } catch {
-            // No JSON body.
-        }
-
-        throw Object.assign(
-            new Error(body?.error ?? error.message),
-            { code: body?.code }
-        );
-    }
-
-    return data;
-}

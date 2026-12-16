@@ -1,3 +1,4 @@
+
 import {
     h, table, person, select, toast, pageHead
 } from './ui.js';
@@ -9,7 +10,6 @@ import {
     unlockLoginAccount,
     createStaff,
     updateStaff,
-    deleteStaffPermanently,
     friendlyError
 } from './staff-api.js';
 
@@ -407,74 +407,6 @@ function confirmDelete(account, onConfirm) {
     });
 }
 
-function confirmPermanentDelete(account, onConfirm, seconds = 5) {
-    const confirmBtn = h(
-        'button',
-        {
-            class: 'btn danger',
-            type: 'button',
-            disabled: true
-        },
-        `Delete permanently (${seconds})`
-    );
-
-    const dialog = openModal(
-        'staffPurgeDialog',
-        'Confirm permanent delete',
-
-        h('div', { class: 'card-head' },
-            h('h2', {}, 'Delete permanently?')
-        ),
-
-        h('p', {},
-            `${account.name} (${account.email}) will be erased for good, along with their sign-in login if they have one. This can't be undone.`
-        ),
-
-        h('div', { class: 'staff-buttons' },
-            h('button', {
-                class: 'btn ghost',
-                type: 'button',
-                onclick: () => dialog.close()
-            }, 'Cancel'),
-
-            confirmBtn
-        )
-    );
-
-    let left = seconds;
-
-    const timer = setInterval(() => {
-        left -= 1;
-
-        if (left > 0) {
-            confirmBtn.textContent =
-                `Delete permanently (${left})`;
-        } else {
-            clearInterval(timer);
-            confirmBtn.disabled = false;
-            confirmBtn.textContent = 'Delete permanently';
-        }
-    }, 1000);
-
-    dialog.addEventListener('close', () => clearInterval(timer));
-
-    confirmBtn.addEventListener('click', async () => {
-        if (confirmBtn.disabled) return;
-
-        confirmBtn.disabled = true;
-        confirmBtn.textContent = 'Deleting...';
-
-        const ok = await onConfirm();
-
-        if (ok) {
-            dialog.close();
-        } else {
-            confirmBtn.disabled = false;
-            confirmBtn.textContent = 'Delete permanently';
-        }
-    });
-}
-
 /** Styled confirm dialog for unlocking a login. Resolves true if confirmed. */
 function confirmUnlock(account) {
     if (document.getElementById('staffUnlockDialog')) {
@@ -660,16 +592,7 @@ export async function render(root, ctx) {
                         'active',
                         e.currentTarget
                     )
-                }, 'Restore'),
-
-                h('button', {
-                    class: 'btn danger',
-                    type: 'button',
-                    onclick: () => confirmPermanentDelete(
-                        a,
-                        () => purge(a)
-                    )
-                }, 'Delete permanently')
+                }, 'Restore')
             )
 
             : h('div', { class: 'actions' },
@@ -741,25 +664,6 @@ export async function render(root, ctx) {
         accounts = accounts.map((a) =>
             a.id === row.id ? row : a
         );
-    };
-
-    const purge = async (account) => {
-        try {
-            await deleteStaffPermanently(account.id);
-
-            accounts = accounts.filter(
-                (a) => a.id !== account.id
-            );
-
-            toast(`${account.name} was permanently deleted.`);
-            draw();
-
-            return true;
-        } catch (err) {
-            console.error('Permanent deletion failed:', err);
-            toast(friendlyError(err));
-            return false;
-        }
     };
 
     const formOptions = (extra) => ({
