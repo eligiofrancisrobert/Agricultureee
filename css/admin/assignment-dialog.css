@@ -1,0 +1,279 @@
+/* =========================================================
+   ACCOUNTANT ASSIGNMENTS - CONFIRM DIALOG
+   Add at the END of this page's CSS file.
+   Uses the shell theme tokens, so dark mode works automatically.
+   Buttons reuse .btn and .btn.ghost; .danger is added here.
+========================================================= */
+
+.assignment-dialog-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 10000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: rgb(20 18 16 / 55%);
+    -webkit-backdrop-filter: blur(5px);
+    backdrop-filter: blur(5px);
+    font-family: "Poppins", sans-serif;
+    animation: assignment-dialog-fade 0.18s ease-out;
+}
+
+.assignment-dialog-overlay *,
+.assignment-dialog-overlay *::before,
+.assignment-dialog-overlay *::after {
+    box-sizing: border-box;
+}
+
+.assignment-dialog {
+    --assignment-dialog-accent: var(--primary-color);
+
+    width: 100%;
+    max-width: 26rem;
+    padding: 28px;
+    border: 1px solid var(--border);
+    border-top: 5px solid var(--assignment-dialog-accent);
+    border-radius: 20px;
+    background: var(--surface-card);
+    color: var(--primary-text);
+    box-shadow: 0 24px 80px rgb(0 0 0 / 22%);
+    animation: assignment-dialog-in 0.22s ease-out;
+}
+
+.assignment-dialog.is-danger { --assignment-dialog-accent: var(--error); }
+
+.assignment-dialog-title {
+    margin: 0 0 10px;
+    font-family: "Outfit", sans-serif;
+    font-size: 1.25rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--primary-text);
+}
+
+.assignment-dialog-message {
+    margin: 0 0 24px;
+    font-size: var(--fs-sm, 0.9rem);
+    line-height: 1.65;
+    color: var(--secondary-text);
+    overflow-wrap: anywhere;
+}
+
+.assignment-dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+}
+
+.assignment-dialog-actions .btn {
+    min-height: 42px;
+    padding: 8px 18px;
+}
+
+.assignment-dialog-actions .btn.danger {
+    border: 1px solid var(--error);
+    background: var(--error);
+    color: #fff;
+}
+
+.assignment-dialog-actions .btn.danger:hover {
+    filter: brightness(0.92);
+}
+
+.assignment-dialog-actions .btn:focus-visible {
+    outline: 3px solid var(--primary-color);
+    outline-offset: 2px;
+}
+
+/* ---------- Dark mode ---------- */
+:root[data-theme="dark"] .assignment-dialog-overlay {
+    background: rgb(0 0 0 / 70%);
+}
+
+:root[data-theme="dark"] .assignment-dialog {
+    box-shadow: 0 24px 80px rgb(0 0 0 / 60%);
+    color-scheme: dark;
+}
+
+/* =========================================================
+   ACCOUNTANT ASSIGNMENTS - CONFIRM DIALOG
+   Add at the END of this page's CSS file.
+   Uses the shell theme tokens, so dark mode works automatically.
+   Buttons reuse .btn and .btn.ghost; .danger is added here.
+========================================================= */
+
+.assignment-dialog-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 10000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: rgb(20 18 16 / 55%);
+    -webkit-backdrop-filter: blur(5px);
+    backdrop-filter: blur(5px);
+    font-family: "Poppins", sans-serif;
+    animation: assignment-dialog-fade 0.18s ease-out;
+}
+
+.assignment-dialog-overlay *,
+.assignment-dialog-overlay *::before,
+.assignment-dialog-overlay *::after {
+    box-sizing: border-box;
+}
+
+.assignment-dialog {
+    --assignment-dialog-accent: var(--primary-color);
+
+    width: 100%;
+    max-width: 26rem;
+    padding: 28px;
+    border: 1px solid var(--border);
+    border-top: 5px solid var(--assignment-dialog-accent);
+    border-radius: 20px;
+    background: var(--surface-card);
+    color: var(--primary-text);
+    box-shadow: 0 24px 80px rgb(0 0 0 / 22%);
+    animation: assignment-dialog-in 0.22s ease-out;
+}
+
+.assignment-dialog.is-danger { --assignment-dialog-accent: var(--error); }
+
+.assignment-dialog-title {
+    margin: 0 0 10px;
+    font-family: "Outfit", sans-serif;
+    font-size: 1.25rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--primary-text);
+}
+
+.assignment-dialog-message {
+    margin: 0 0 24px;
+    font-size: var(--fs-sm, 0.9rem);
+    line-height: 1.65;
+    color: var(--secondary-text);
+    overflow-wrap: anywhere;
+}
+
+.assignment-dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+}
+
+.assignment-dialog-actions .btn {
+    min-height: 42px;
+    padding: 8px 18px;
+}
+
+.assignment-dialog-actions .btn.danger {
+    border: 1px solid var(--error);
+    background: var(--error);
+    color: #fff;
+}
+
+.assignment-dialog-actions .btn.danger:hover {
+    filter: brightness(0.92);
+}
+
+.assignment-dialog-actions .btn:focus-visible {
+    outline: 3px solid var(--primary-color);
+    outline-offset: 2px;
+}
+
+/* ---------- Dark mode ---------- */
+:root[data-theme="dark"] .assignment-dialog-overlay {
+    background: rgb(0 0 0 / 70%);
+}
+
+:root[data-theme="dark"] .assignment-dialog {
+    box-shadow: 0 24px 80px rgb(0 0 0 / 60%);
+    color-scheme: dark;
+}
+
+
+
+/* ---------- Phone ---------- */
+@media (max-width: 480px) {
+    .assignment-dialog {
+        padding: 22px 18px;
+        border-radius: 16px;
+    }
+
+    .assignment-dialog-actions {
+        gap: 8px;
+    }
+
+    .assignment-dialog-actions .btn {
+        flex: 1 1 0;
+        min-width: 0;
+        padding: 10px 8px;
+    }
+}
+
+@keyframes assignment-dialog-fade {
+    from { opacity: 0; }
+    to   { opacity: 1; }
+}
+
+@keyframes assignment-dialog-in {
+    from {
+        opacity: 0;
+        transform: translateY(10px) scale(0.98);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .assignment-dialog-overlay,
+    .assignment-dialog {
+        animation: none;
+    }
+}
+
+/* ---------- Phone ---------- */
+@media (max-width: 480px) {
+    .assignment-dialog {
+        padding: 22px 18px;
+        border-radius: 16px;
+    }
+
+    .assignment-dialog-actions {
+        gap: 8px;
+    }
+
+    .assignment-dialog-actions .btn {
+        flex: 1 1 0;
+        min-width: 0;
+        padding: 10px 8px;
+    }
+}
+
+@keyframes assignment-dialog-fade {
+    from { opacity: 0; }
+    to   { opacity: 1; }
+}
+
+@keyframes assignment-dialog-in {
+    from {
+        opacity: 0;
+        transform: translateY(10px) scale(0.98);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .assignment-dialog-overlay,
+    .assignment-dialog {
+        animation: none;
+    }
+}

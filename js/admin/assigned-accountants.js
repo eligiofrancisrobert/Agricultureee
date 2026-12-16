@@ -1,4 +1,3 @@
-
 import { supabase } from '../connection.js';
 
 const ACCOUNTANT_ROLE_ID = 4;
@@ -50,6 +49,63 @@ const getAccountant = id => accountants.find(a => a.staff_id === id);
 function showMessage(text = '', error = false) {
     message.textContent = text;
     message.className = error ? 'msg error' : 'msg';
+}
+
+/** Show a confirmation modal. Resolves to true if confirmed, false otherwise. */
+function confirmDialog({ title, message: text, confirmText = 'Confirm' }) {
+    return new Promise(resolve => {
+        const previousFocus = document.activeElement;
+        const overlay = document.createElement('div');
+        overlay.className = 'assignment-dialog-overlay';
+
+        overlay.innerHTML = `
+            <div class="assignment-dialog is-danger" role="alertdialog" aria-modal="true"
+                aria-labelledby="assignmentDialogTitle"
+                aria-describedby="assignmentDialogMessage">
+                <h2 class="assignment-dialog-title" id="assignmentDialogTitle"></h2>
+                <p class="assignment-dialog-message" id="assignmentDialogMessage"></p>
+                <div class="assignment-dialog-actions">
+                    <button type="button" class="btn ghost" data-dialog="cancel">Cancel</button>
+                    <button type="button" class="btn danger" data-dialog="confirm"></button>
+                </div>
+            </div>
+        `;
+
+        // textContent keeps names from the database from being read as HTML
+        overlay.querySelector('.assignment-dialog-title').textContent = title;
+        overlay.querySelector('.assignment-dialog-message').textContent = text;
+
+        const cancelButton = overlay.querySelector('[data-dialog="cancel"]');
+        const confirmButton = overlay.querySelector('[data-dialog="confirm"]');
+        confirmButton.textContent = confirmText;
+
+        const close = result => {
+            document.removeEventListener('keydown', onKeydown);
+            overlay.remove();
+            previousFocus?.focus();
+            resolve(result);
+        };
+
+        const onKeydown = event => {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                close(false);
+            } else if (event.key === 'Tab') {
+                // keep keyboard focus inside the modal
+                event.preventDefault();
+                (document.activeElement === cancelButton ? confirmButton : cancelButton).focus();
+            }
+        };
+
+        overlay.addEventListener('click', event => {
+            if (event.target === overlay || event.target === cancelButton) close(false);
+            if (event.target === confirmButton) close(true);
+        });
+
+        document.addEventListener('keydown', onKeydown);
+        document.body.appendChild(overlay);
+        cancelButton.focus();
+    });
 }
 
 /** Fetch accountant, farm, and assignment records and refresh both selectors. */
@@ -254,9 +310,13 @@ tbody.addEventListener('click', async event => {
 
     const farm = getFarm(assignment.farm_id);
 
-    if (!confirm(`Remove ${accountant.full_name || accountant.email} from ${farm?.farm_name || 'this farm'}?`)) {
-        return;
-    }
+    const confirmed = await confirmDialog({
+        title: 'Remove assignment?',
+        message: `Remove ${accountant.full_name || accountant.email} from ${farm?.farm_name || 'this farm'}?`,
+        confirmText: 'Remove'
+    });
+
+    if (!confirmed) return;
 
     button.disabled = true;
 

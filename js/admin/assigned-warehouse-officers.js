@@ -1,4 +1,3 @@
-
 import { supabase } from '../connection.js';
 
 const WAREHOUSE_OFFICER_ROLE_ID = 2;
@@ -26,6 +25,66 @@ let loading = false;
 function showMessage(text, error = false) {
     message.textContent = text;
     message.className = error ? 'msg error' : 'msg';
+}
+
+/** Show a confirmation modal. Resolves to true if confirmed, false otherwise. */
+function confirmDialog({ title, message: text, confirmText = 'Confirm' }) {
+    return new Promise((resolve) => {
+        const previousFocus = document.activeElement;
+        const overlay = document.createElement('div');
+        overlay.className = 'assignment-dialog-overlay';
+
+        overlay.innerHTML = `
+            <div class="assignment-dialog is-danger" role="alertdialog" aria-modal="true"
+                aria-labelledby="assignmentDialogTitle"
+                aria-describedby="assignmentDialogMessage">
+                <h2 class="assignment-dialog-title" id="assignmentDialogTitle"></h2>
+                <p class="assignment-dialog-message" id="assignmentDialogMessage"></p>
+                <div class="assignment-dialog-actions">
+                    <button type="button" class="btn ghost" data-dialog="cancel">Cancel</button>
+                    <button type="button" class="btn danger" data-dialog="confirm"></button>
+                </div>
+            </div>
+        `;
+
+        // textContent keeps names from the database from being read as HTML
+        overlay.querySelector('.assignment-dialog-title').textContent = title;
+
+        const messageElement = overlay.querySelector('.assignment-dialog-message');
+        messageElement.textContent = text;
+        messageElement.style.whiteSpace = 'pre-line'; // keeps the line breaks
+
+        const cancelChoice = overlay.querySelector('[data-dialog="cancel"]');
+        const confirmChoice = overlay.querySelector('[data-dialog="confirm"]');
+        confirmChoice.textContent = confirmText;
+
+        const close = (result) => {
+            document.removeEventListener('keydown', onKeydown);
+            overlay.remove();
+            previousFocus?.focus();
+            resolve(result);
+        };
+
+        const onKeydown = (event) => {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                close(false);
+            } else if (event.key === 'Tab') {
+                // keep keyboard focus inside the modal
+                event.preventDefault();
+                (document.activeElement === cancelChoice ? confirmChoice : cancelChoice).focus();
+            }
+        };
+
+        overlay.addEventListener('click', (event) => {
+            if (event.target === overlay || event.target === cancelChoice) close(false);
+            if (event.target === confirmChoice) close(true);
+        });
+
+        document.addEventListener('keydown', onKeydown);
+        document.body.appendChild(overlay);
+        cancelChoice.focus();
+    });
 }
 
 function escapeHtml(value = '') {
@@ -427,11 +486,14 @@ tbody.addEventListener('click', async (event) => {
 
     const farm = getFarm(assignment.farm_id);
 
-    const confirmed = window.confirm(
-        `Remove ${officer.full_name} from ` +
-        `"${farm?.farm_name || 'the assigned farm'}"?\n\n` +
-        'The Warehouse Officer account and farm records will not be deleted.'
-    );
+    const confirmed = await confirmDialog({
+        title: 'Remove assignment?',
+        message:
+            `Remove ${officer.full_name || officer.email} from ` +
+            `"${farm?.farm_name || 'the assigned farm'}"?\n\n` +
+            'The Warehouse Officer account and farm records will not be deleted.',
+        confirmText: 'Remove'
+    });
 
     if (!confirmed) return;
 
@@ -464,12 +526,13 @@ tbody.addEventListener('click', async (event) => {
             error
         );
 
+        // Reload first so the error message is not cleared by loadData().
+        await loadData();
+
         showMessage(
             error.message || 'Failed to remove assignment.',
             true
         );
-
-        await loadData();
     }
 });
 
