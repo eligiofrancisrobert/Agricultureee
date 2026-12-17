@@ -2,7 +2,7 @@
 import { supabase } from "../connection.js";
 
 /* ============================================================
-   ACCOUNTANT - SHARED MODULE
+   ACCOUNTANT - MAIN MODULE
    Authentication, permissions, theme, logout and formatters.
    ============================================================ */
 
@@ -127,10 +127,6 @@ export function showToast(message, type = "success") {
 
 /* ============ AUDIT LOGGING ============ */
 
-/**
- * Must run while the current user is still authenticated.
- * Audit failure must never prevent logout.
- */
 async function writeAccountantAuthAudit(
     action,
     userId = currentAccountantUserId,
@@ -302,7 +298,71 @@ function setupHeader(user) {
     }
 }
 
+/* ============ CACHE PROTECTION ============ */
+
+function disablePageCaching() {
+    const meta = document.createElement("meta");
+
+    meta.httpEquiv = "Cache-Control";
+    meta.content = "no-store, no-cache, must-revalidate, private";
+
+    document.head.appendChild(meta);
+
+    const pragma = document.createElement("meta");
+    pragma.httpEquiv = "Pragma";
+    pragma.content = "no-cache";
+
+    document.head.appendChild(pragma);
+
+    const expires = document.createElement("meta");
+    expires.httpEquiv = "Expires";
+    expires.content = "0";
+
+    document.head.appendChild(expires);
+}
+
 /* ============ LOGOUT ============ */
+
+let logoutInProgress = false;
+
+async function performLogout(type = "manual") {
+    if (logoutInProgress) return;
+
+    logoutInProgress = true;
+
+    try {
+        await writeAccountantAuthAudit(
+            type === "manual" ? "logout" : "idle_logout",
+            currentAccountantUserId,
+            {
+                logout_type: type === "manual"
+                    ? "manual"
+                    : "idle_timeout"
+            }
+        );
+
+        const { error } = await supabase.auth.signOut({
+            scope: "local"
+        });
+
+        if (error) throw error;
+
+    } catch (error) {
+        console.error("Logout failed:", error);
+
+        logoutInProgress = false;
+        throw error;
+
+    } finally {
+        if (logoutInProgress) {
+            currentPermissions.clear();
+            permissionsLoaded = false;
+            currentAccountantUserId = null;
+
+            window.location.replace(LOGIN_URL);
+        }
+    }
+}
 
 function setupLogout() {
     const button = document.getElementById("logoutBtn");
@@ -314,30 +374,14 @@ function setupLogout() {
     button.dataset.logoutInitialized = "true";
 
     button.addEventListener("click", async () => {
-        if (button.disabled) return;
+        if (button.disabled || logoutInProgress) return;
 
         button.disabled = true;
         button.textContent = "Logging out...";
 
         try {
-            const userId = currentAccountantUserId;
-
-            // Record the logout before destroying the session.
-            await writeAccountantAuthAudit(
-                "logout",
-                userId,
-                { logout_type: "manual" }
-            );
-
-            const { error } = await supabase.auth.signOut();
-
-            if (error) throw error;
-
-            window.location.replace(LOGIN_URL);
-
-        } catch (error) {
-            console.error("Logout failed:", error);
-
+            await performLogout("manual");
+        } catch {
             button.disabled = false;
             button.textContent = "Logout";
 
@@ -352,35 +396,99 @@ function setupLogout() {
 /* ============ SESSION GUARD ============ */
 
 let sessionGuardReady = false;
+let sessionCheckInProgress = false;
+
+function redirectToLogin() {
+    currentPermissions.clear();
+    permissionsLoaded = false;
+    currentAccountantUserId = null;
+
+    if (window.location.pathname.endsWith("/login.html")) {
+        return;
+    }
+
+    window.location.replace(LOGIN_URL);
+}
+
+async function validateAccountantSession() {
+    if (sessionCheckInProgress || logoutInProgress) return;
+
+    sessionCheckInProgress = true;
+
+    try {
+        const {
+            data: { user },
+            error
+        } = await supabase.auth.getUser();
+
+        if (error || !user) {
+            redirectToLogin();
+            return false;
+        }
+
+        const { data: profile, error: profileError } = await supabase
+            .from("profiles")
+            .select("id, role, status")
+            .eq("id", user.id)
+            .maybeSingle();
+
+        if (profileError || !profile) {
+            redirectToLogin();
+            return false;
+        }
+
+        const role = String(profile.role ?? "")
+            .trim()
+            .toLowerCase();
+
+        const status = String(profile.status ?? "")
+            .trim()
+            .toLowerCase();
+
+        if (
+            role !== ACCOUNTANT_ROLE ||
+            !["active", "approved"].includes(status)
+        ) {
+            redirectToLogin();
+            return false;
+        }
+
+        return true;
+
+    } catch (error) {
+        console.error("Session validation failed:", error);
+        redirectToLogin();
+        return false;
+
+    } finally {
+        sessionCheckInProgress = false;
+    }
+}
 
 function setupSessionGuard() {
     if (sessionGuardReady) return;
 
     sessionGuardReady = true;
 
-    window.addEventListener("pageshow", async () => {
-        try {
-            const {
-                data: { session },
-                error
-            } = await supabase.auth.getSession();
-
-            if (error || !session) {
-                window.location.replace(LOGIN_URL);
-            }
-        } catch (error) {
-            console.error("Session validation failed:", error);
-            window.location.replace(LOGIN_URL);
+    window.addEventListener("pageshow", async event => {
+        // Revalidate even when the browser restores a cached page.
+        if (event.persisted) {
+            await validateAccountantSession();
+            return;
         }
+
+        await validateAccountantSession();
+    });
+
+    window.addEventListener("pagehide", () => {
+        // Clear sensitive rendered state when leaving the page.
+        currentPermissions.clear();
+        permissionsLoaded = false;
     });
 
     supabase.auth.onAuthStateChange(event => {
         if (event === "SIGNED_OUT") {
-            currentPermissions.clear();
-            permissionsLoaded = false;
-            currentAccountantUserId = null;
-
-            window.location.replace(LOGIN_URL);
+            redirectToLogin();
         }
     });
 }
@@ -401,7 +509,6 @@ function setupIdleTimeout(user) {
     };
 
     let lastActivity = Date.parse(user.last_sign_in_at) || Date.now();
-    let loggingOut = false;
 
     const isExpired = () =>
         Date.now() - Math.max(lastActivity, readStored()) >= IDLE_LIMIT_MS;
@@ -417,29 +524,16 @@ function setupIdleTimeout(user) {
     };
 
     const logout = async () => {
-        if (loggingOut) return;
+        if (logoutInProgress) return;
 
-        loggingOut = true;
         clearInterval(idleTimer);
         idleTimer = null;
 
         try {
-            await writeAccountantAuthAudit(
-                "idle_logout",
-                user.id,
-                { logout_type: "idle_timeout" }
-            );
-
-            const { error } = await supabase.auth.signOut({
-                scope: "local"
-            });
-
-            if (error) throw error;
-
+            await performLogout("idle_timeout");
         } catch (error) {
             console.error("Idle logout failed:", error);
-        } finally {
-            window.location.replace(LOGIN_URL);
+            redirectToLogin();
         }
     };
 
@@ -469,7 +563,9 @@ function setupIdleTimeout(user) {
 
 /* ============ ACCESS DENIED ============ */
 
-function showAccessDenied(message = "Your account is not authorized to access this page.") {
+function showAccessDenied(
+    message = "Your account is not authorized to access this page."
+) {
     currentPermissions.clear();
     permissionsLoaded = false;
 
@@ -487,6 +583,7 @@ function showAccessDenied(message = "Your account is not authorized to access th
 /* ============ PAGE INIT ============ */
 
 export async function initAccountantPage() {
+    disablePageCaching();
     initializeTheme();
     setupLogout();
     setupSessionGuard();
@@ -502,7 +599,7 @@ export async function initAccountantPage() {
         } = await supabase.auth.getUser();
 
         if (authError || !user) {
-            window.location.replace(LOGIN_URL);
+            redirectToLogin();
             return null;
         }
 
